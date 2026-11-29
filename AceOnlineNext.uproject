@@ -1,6 +1,6 @@
 {
 	"FileVersion": 3,
-	"EngineAssociation": "5.4",
+	"EngineAssociation": "5.8",
 	"Category": "",
 	"Description": "AceOnlineNext - High-performance UE5 aerial combat MMO prototype with Iris replication and pooled projectiles.",
 	"Modules": [

@@ -6,8 +6,8 @@ public class AceOnlineNextServerTarget : TargetRules
 	public AceOnlineNextServerTarget(TargetInfo Target) : base(Target)
 	{
 		Type = TargetType.Server;
-		DefaultBuildSettings = BuildSettingsVersion.V5;
-		IncludeOrderVersion = EngineIncludeOrderVersion.Unreal5_4;
+		DefaultBuildSettings = BuildSettingsVersion.Latest;
+		IncludeOrderVersion = EngineIncludeOrderVersion.Latest;
 		ExtraModuleNames.Add("AceOnlineNext");
 
 		// Enable Iris replication on dedicated server builds
