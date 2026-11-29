@@ -1,0 +1,101 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/PawnMovementComponent.h"
+#include "Data/GearTypes.h"
+#include "GearFlightMovementComponent.generated.h"
+
+/**
+ * Arcade 6-DoF flight movement component inspired by AceOnline.
+ * Supports client-side prediction, server-authoritative validation,
+ * and smooth quantized interpolation for 100+ simulated proxies.
+ */
+UCLASS(ClassGroup = (AceOnline), meta = (BlueprintSpawnableComponent))
+class ACEONLINENEXT_API UGearFlightMovementComponent : public UPawnMovementComponent
+{
+	GENERATED_BODY()
+
+public:
+	UGearFlightMovementComponent();
+
+	virtual void BeginPlay() override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+	/** Apply flight parameters from a GearDataAsset. */
+	void ApplyFlightParams(const FGearFlightParams& InParams, float InMaxBoostEnergy);
+
+	/** Set per-frame flight input from the owning player controller. */
+	void SetFlightInput(float Pitch, float Yaw, float Roll, float Throttle, bool bBoost);
+
+	/** Trigger an evasive barrel roll (-1 = left, +1 = right). */
+	void RequestBarrelRoll(int32 Direction);
+
+	UFUNCTION(BlueprintPure, Category = "Flight")
+	float GetCurrentSpeed() const { return CurrentSpeed; }
+
+	UFUNCTION(BlueprintPure, Category = "Flight")
+	float GetBoostEnergy() const { return BoostEnergy; }
+
+	UFUNCTION(BlueprintPure, Category = "Flight")
+	float GetBoostRatio() const { return MaxBoostEnergy > 0.f ? BoostEnergy / MaxBoostEnergy : 0.f; }
+
+	UFUNCTION(BlueprintPure, Category = "Flight")
+	bool IsBoosting() const { return bIsBoosting; }
+
+	UFUNCTION(BlueprintPure, Category = "Flight")
+	bool IsRolling() const { return bIsRolling; }
+
+protected:
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flight")
+	FGearFlightParams FlightParams;
+
+	UPROPERTY(ReplicatedUsing = OnRep_ServerFlightState)
+	FReplicatedFlightState ServerFlightState;
+
+	UFUNCTION()
+	void OnRep_ServerFlightState();
+
+	UFUNCTION(Server, Unreliable)
+	void ServerSendFlightInput(const FGearFlightInput& Input);
+
+	/** Core deterministic movement step shared by client prediction and server authority. */
+	void SimulateStep(const FGearFlightInput& Input);
+
+	/** Smoothly interpolate remote (simulated proxy) Gears toward the latest server state. */
+	void InterpolateSimulatedProxy(float DeltaTime);
+
+private:
+	// Current local inputs
+	float PendingPitch = 0.f;
+	float PendingYaw = 0.f;
+	float PendingRoll = 0.f;
+	float PendingThrottle = 0.f;
+	bool bPendingBoost = false;
+	bool bPendingRollLeft = false;
+	bool bPendingRollRight = false;
+
+	// Runtime flight state
+	float CurrentSpeed = 1200.f;
+	float BoostEnergy = 100.f;
+	float MaxBoostEnergy = 100.f;
+	bool bIsBoosting = false;
+	bool bIsRolling = false;
+	float RollTimeRemaining = 0.f;
+	float RollCooldownRemaining = 0.f;
+	int32 ActiveRollDirection = 0;
+
+	// Client prediction ring buffer (unacknowledged moves)
+	uint16 NextSequenceNumber = 1;
+	TArray<FGearFlightInput> UnacknowledgedInputs;
+
+	// Interpolation tuning for remote players
+	UPROPERTY(EditDefaultsOnly, Category = "Flight|Network")
+	float ProxyLocationInterpSpeed = 14.f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Flight|Network")
+	float ProxyRotationInterpSpeed = 16.f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Flight|Network")
+	float CorrectionErrorThreshold = 150.f; // cm
+};
