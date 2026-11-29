@@ -4,6 +4,9 @@
 #include "AI/AceAIGearController.h"
 #include "World/AceMothership.h"
 #include "World/AceLandingPad.h"
+#include "World/AceStrategicPoint.h"
+#include "World/AceWarpGate.h"
+#include "Combat/GearEquipmentComponent.h"
 #include "UI/AceHUD.h"
 #include "Gear/GearPawn.h"
 #include "TimerManager.h"
@@ -23,7 +26,6 @@ void AAceGameMode::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// Spawn full BCU vs ANI Mothership War arena + Base Pads + AI Squadron 1.5s after launch
 	FTimerHandle InitTimer;
 	GetWorldTimerManager().SetTimer(InitTimer, this, &AAceGameMode::InitializeArenaAndSkirmish, 1.5f, false);
 }
@@ -52,11 +54,15 @@ void AAceGameMode::StartMothershipWar(const FVector& ArenaCenter)
 		return;
 	}
 
-	// Clean up previous Motherships & Base Pads if resetting war
+	// Clean up previous arena structures if resetting war
 	if (IsValid(GS->BCUMothership)) GS->BCUMothership->Destroy();
 	if (IsValid(GS->ANIMothership)) GS->ANIMothership->Destroy();
 	if (BCUPad.IsValid()) BCUPad->Destroy();
 	if (ANIPad.IsValid()) ANIPad->Destroy();
+	if (BCUStrategicPoint.IsValid()) BCUStrategicPoint->Destroy();
+	if (ANIStrategicPoint.IsValid()) ANIStrategicPoint->Destroy();
+	if (FrontlineWarpGate.IsValid()) FrontlineWarpGate->Destroy();
+	if (OrbitWarpGate.IsValid()) OrbitWarpGate->Destroy();
 
 	const FVector SafeCenter(ArenaCenter.X, ArenaCenter.Y, FMath::Max(ArenaCenter.Z, 4200.f));
 	const float HalfSpan = 14000.f;
@@ -66,34 +72,38 @@ void AAceGameMode::StartMothershipWar(const FVector& ArenaCenter)
 	const FVector BCUPadLoc  = SafeCenter + FVector(-HalfSpan, 0.f, -1400.f);
 	const FVector ANIPadLoc  = SafeCenter + FVector(HalfSpan, 0.f, -1400.f);
 
+	const FVector BCUSPLoc   = SafeCenter + FVector(-6500.f, -7000.f, -400.f);
+	const FVector ANISPLoc   = SafeCenter + FVector(6500.f, 7000.f, -400.f);
+
+	const FVector FrontGateLoc = SafeCenter + FVector(0.f, 8500.f, 200.f);
+	const FVector OrbitGateLoc = SafeCenter + FVector(0.f, 0.f, 7500.f);
+
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
 	AAceMothership* BCUShip = World->SpawnActor<AAceMothership>(AAceMothership::StaticClass(), BCUShipLoc, FRotator(0.f, 0.f, 0.f), SpawnParams);
-	if (BCUShip)
-	{
-		BCUShip->InitializeFaction(EFactionType::BCU);
-	}
+	if (BCUShip) BCUShip->InitializeFaction(EFactionType::BCU);
 
 	AAceMothership* ANIShip = World->SpawnActor<AAceMothership>(AAceMothership::StaticClass(), ANIShipLoc, FRotator(0.f, 180.f, 0.f), SpawnParams);
-	if (ANIShip)
-	{
-		ANIShip->InitializeFaction(EFactionType::ANI);
-	}
+	if (ANIShip) ANIShip->InitializeFaction(EFactionType::ANI);
 
 	AAceLandingPad* NewBCUPad = World->SpawnActor<AAceLandingPad>(AAceLandingPad::StaticClass(), BCUPadLoc, FRotator::ZeroRotator, SpawnParams);
-	if (NewBCUPad)
-	{
-		NewBCUPad->InitializeFaction(EFactionType::BCU);
-		BCUPad = NewBCUPad;
-	}
+	if (NewBCUPad) { NewBCUPad->InitializeFaction(EFactionType::BCU); BCUPad = NewBCUPad; }
 
 	AAceLandingPad* NewANIPad = World->SpawnActor<AAceLandingPad>(AAceLandingPad::StaticClass(), ANIPadLoc, FRotator::ZeroRotator, SpawnParams);
-	if (NewANIPad)
-	{
-		NewANIPad->InitializeFaction(EFactionType::ANI);
-		ANIPad = NewANIPad;
-	}
+	if (NewANIPad) { NewANIPad->InitializeFaction(EFactionType::ANI); ANIPad = NewANIPad; }
+
+	AAceStrategicPoint* NewBCUSP = World->SpawnActor<AAceStrategicPoint>(AAceStrategicPoint::StaticClass(), BCUSPLoc, FRotator::ZeroRotator, SpawnParams);
+	if (NewBCUSP) { NewBCUSP->InitializePoint(EFactionType::BCU, TEXT("BCU SP-ALPHA")); BCUStrategicPoint = NewBCUSP; }
+
+	AAceStrategicPoint* NewANISP = World->SpawnActor<AAceStrategicPoint>(AAceStrategicPoint::StaticClass(), ANISPLoc, FRotator::ZeroRotator, SpawnParams);
+	if (NewANISP) { NewANISP->InitializePoint(EFactionType::ANI, TEXT("ANI SP-BETA")); ANIStrategicPoint = NewANISP; }
+
+	AAceWarpGate* NewFrontGate = World->SpawnActor<AAceWarpGate>(AAceWarpGate::StaticClass(), FrontGateLoc, FRotator::ZeroRotator, SpawnParams);
+	if (NewFrontGate) { NewFrontGate->ConfigureWarpGate(TEXT("WARP -> HIGH ORBIT"), OrbitGateLoc + FVector(0.f, -1200.f, 0.f)); FrontlineWarpGate = NewFrontGate; }
+
+	AAceWarpGate* NewOrbitGate = World->SpawnActor<AAceWarpGate>(AAceWarpGate::StaticClass(), OrbitGateLoc, FRotator::ZeroRotator, SpawnParams);
+	if (NewOrbitGate) { NewOrbitGate->ConfigureWarpGate(TEXT("WARP -> FRONTLINE"), FrontGateLoc + FVector(0.f, -1200.f, 0.f)); OrbitWarpGate = NewOrbitGate; }
 
 	GS->BCUMothership = BCUShip;
 	GS->ANIMothership = ANIShip;
@@ -102,7 +112,7 @@ void AAceGameMode::StartMothershipWar(const FVector& ArenaCenter)
 
 	SpawnAISquadron(SafeCenter, 3);
 
-	BroadcastNoticeToAllPlayers(TEXT("MOTHERSHIP WAR STARTED! Defend your Mothership & destroy the enemy Dreadnought!"), FLinearColor(1.f, 0.8f, 0.2f, 1.f));
+	BroadcastNoticeToAllPlayers(TEXT("MOTHERSHIP WAR LIVE! Destroy Enemy SP Towers [S] to breach Mothership Shields!"), FLinearColor(1.f, 0.8f, 0.2f, 1.f));
 }
 
 void AAceGameMode::SpawnAISquadron(const FVector& AroundLocation, int32 CountPerFaction)
@@ -123,9 +133,9 @@ void AAceGameMode::SpawnAISquadron(const FVector& AroundLocation, int32 CountPer
 		for (int32 i = 0; i < CountPerFaction; ++i)
 		{
 			const FVector Offset(
-				FMath::FRandRange(-4500.f, 4500.f) + SideSign * 6500.f,
-				FMath::FRandRange(-4500.f, 4500.f),
-				FMath::FRandRange(-600.f, 1400.f)
+				FMath::FRandRange(-5500.f, 5500.f) + SideSign * 6500.f,
+				FMath::FRandRange(-5500.f, 5500.f),
+				FMath::FRandRange(-700.f, 1800.f)
 			);
 			FVector SpawnLoc = AroundLocation + Offset;
 			SpawnLoc.Z = FMath::Max(SpawnLoc.Z, 2800.f);
@@ -160,6 +170,7 @@ void AAceGameMode::PostLogin(APlayerController* NewPlayer)
 		if (AGearPawn* Gear = Cast<AGearPawn>(NewPlayer->GetPawn()))
 		{
 			Gear->SetFaction(AssignBalancedFaction());
+			Gear->LoadPilotProfileIfPlayer();
 		}
 	}
 }
@@ -173,27 +184,19 @@ void AAceGameMode::NotifyGearDestroyed(AGearPawn* Victim, AController* KillerCon
 
 	const EFactionType VictimFaction = Victim->GetFaction();
 
-	// Update Nation War scoreboard
 	if (AAceGameState* GS = GetGameState<AAceGameState>())
 	{
-		if (VictimFaction == EFactionType::BCU)
-		{
-			++GS->ANIScore;
-		}
-		else if (VictimFaction == EFactionType::ANI)
-		{
-			++GS->BCUScore;
-		}
+		if (VictimFaction == EFactionType::BCU) ++GS->ANIScore;
+		else if (VictimFaction == EFactionType::ANI) ++GS->BCUScore;
 	}
 
-	// Award XP & SPI to killer Gear
 	if (IsValid(KillerController))
 	{
 		if (AGearPawn* KillerGear = Cast<AGearPawn>(KillerController->GetPawn()))
 		{
 			if (KillerGear != Victim && KillerGear->GetFaction() != VictimFaction)
 			{
-				KillerGear->AwardCombatRewards(250, 180, true);
+				KillerGear->AwardCombatRewards(250, 220, true);
 			}
 		}
 	}
@@ -204,6 +207,9 @@ void AAceGameMode::NotifyGearDestroyed(AGearPawn* Victim, AController* KillerCon
 		{
 			const EGearType SavedGear = Victim->GetGearType();
 			const FAceProgressionState SavedProg = Victim->GetProgression();
+			const FAceLoadoutState SavedLoadout = Victim->GetEquipmentComponent()
+				? Victim->GetEquipmentComponent()->GetLoadout()
+				: FAceLoadoutState();
 
 			FTimerHandle RespawnTimer;
 			FTimerDelegate RespawnDel = FTimerDelegate::CreateUObject(
@@ -212,7 +218,8 @@ void AAceGameMode::NotifyGearDestroyed(AGearPawn* Victim, AController* KillerCon
 				VictimController,
 				VictimFaction,
 				SavedGear,
-				SavedProg
+				SavedProg,
+				SavedLoadout
 			);
 			GetWorldTimerManager().SetTimer(RespawnTimer, RespawnDel, RespawnDelaySeconds, false);
 		}
@@ -223,6 +230,47 @@ void AAceGameMode::NotifyGearDestroyed(AGearPawn* Victim, AController* KillerCon
 			Victim->SetLifeSpan(1.5f);
 		}
 	}
+}
+
+void AAceGameMode::NotifyStrategicPointDestroyed(AAceStrategicPoint* DestroyedPoint, AController* KillerController)
+{
+	if (!IsValid(DestroyedPoint))
+	{
+		return;
+	}
+
+	const EFactionType LoserFaction = DestroyedPoint->GetFaction();
+	const EFactionType WinnerFaction = (LoserFaction == EFactionType::BCU) ? EFactionType::ANI : EFactionType::BCU;
+
+	if (AAceGameState* GS = GetGameState<AAceGameState>())
+	{
+		if (WinnerFaction == EFactionType::BCU) GS->BCUScore += 10;
+		else GS->ANIScore += 10;
+
+		// Breach the loser nation's Mothership shield!
+		AAceMothership* TargetShip = (LoserFaction == EFactionType::BCU) ? GS->BCUMothership.Get() : GS->ANIMothership.Get();
+		if (IsValid(TargetShip) && !TargetShip->IsDestroyed())
+		{
+			TargetShip->ApplyStrategicPointBreach(3500.f);
+		}
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<AGearPawn> It(World); It; ++It)
+		{
+			AGearPawn* Gear = *It;
+			if (IsValid(Gear) && Gear->GetFaction() == WinnerFaction)
+			{
+				Gear->AwardCombatRewards(600, 900, false);
+			}
+		}
+	}
+
+	BroadcastNoticeToAllPlayers(
+		FString::Printf(TEXT("STRATEGIC POINT %s DESTROYED! Mothership Shield Breached (-3500)!"), *DestroyedPoint->GetPointName()),
+		FLinearColor(1.f, 0.65f, 0.15f, 1.f)
+	);
 }
 
 void AAceGameMode::NotifyMothershipDestroyed(AAceMothership* DestroyedShip, AController* KillerController)
@@ -243,7 +291,6 @@ void AAceGameMode::NotifyMothershipDestroyed(AAceMothership* DestroyedShip, ACon
 		else GS->ANIScore += 25;
 	}
 
-	// Reward every surviving Gear of the victorious Nation!
 	if (UWorld* World = GetWorld())
 	{
 		for (TActorIterator<AGearPawn> It(World); It; ++It)
@@ -287,7 +334,8 @@ void AAceGameMode::RespawnPlayer(
 	AController* ControllerToRespawn,
 	EFactionType PreservedFaction,
 	EGearType PreservedGear,
-	FAceProgressionState PreservedProgression)
+	FAceProgressionState PreservedProgression,
+	FAceLoadoutState PreservedLoadout)
 {
 	if (!IsValid(ControllerToRespawn))
 	{
@@ -306,6 +354,10 @@ void AAceGameMode::RespawnPlayer(
 	{
 		NewGear->SetFaction(PreservedFaction);
 		NewGear->ApplyGearPreset(PreservedGear, false);
+		if (UGearEquipmentComponent* EquipComp = NewGear->GetEquipmentComponent())
+		{
+			EquipComp->RestoreLoadout(PreservedLoadout);
+		}
 		NewGear->RestoreProgression(PreservedProgression);
 	}
 }

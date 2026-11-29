@@ -1,4 +1,6 @@
 #include "Combat/GearProjectile.h"
+#include "Combat/ExplosionPoolSubsystem.h"
+#include "Gear/GearPawn.h"
 #include "Movement/GearFlightMovementComponent.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -84,6 +86,15 @@ void AGearProjectile::ActivateProjectile(
 		}
 	}
 
+	// Alert target Gear if a homing missile locks onto them (AceOnline MISSILE WARNING!)
+	if (Kind == EProjectileKind::HomingMissile && IsValid(InHomingTarget))
+	{
+		if (AGearPawn* TargetGear = Cast<AGearPawn>(InHomingTarget))
+		{
+			TargetGear->NotifyLocalMissileWarning();
+		}
+	}
+
 	SetActorLocationAndRotation(SpawnLocation, SpawnRotation, false, nullptr, ETeleportType::TeleportPhysics);
 	SetActorHiddenInGame(false);
 	CollisionSphere->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
@@ -154,16 +165,37 @@ void AGearProjectile::Tick(float DeltaTime)
 
 	if (Hit.IsValidBlockingHit())
 	{
-		if (AActor* HitActor = Hit.GetActor())
+		if (UWorld* World = GetWorld())
 		{
-			if (HitActor != ShooterActor.Get() && GetWorld() && GetWorld()->GetNetMode() != NM_Client)
+			if (UExplosionPoolSubsystem* ExpPool = World->GetSubsystem<UExplosionPoolSubsystem>())
 			{
-				AController* InstigatorController = nullptr;
-				if (APawn* ShooterPawn = Cast<APawn>(ShooterActor.Get()))
+				const bool bMissile = (Kind == EProjectileKind::HomingMissile);
+				ExpPool->SpawnExplosion(
+					GetActorLocation(),
+					bMissile ? 3.2f : 1.0f,
+					bMissile ? 0.45f : 0.2f,
+					bMissile ? FLinearColor(2.8f, 0.55f, 0.1f, 1.f) : FLinearColor(0.35f, 2.0f, 2.5f, 1.f)
+				);
+			}
+
+			if (AActor* HitActor = Hit.GetActor())
+			{
+				if (HitActor != ShooterActor.Get() && World->GetNetMode() != NM_Client)
 				{
-					InstigatorController = ShooterPawn->GetController();
+					AController* InstigatorController = nullptr;
+					if (APawn* ShooterPawn = Cast<APawn>(ShooterActor.Get()))
+					{
+						InstigatorController = ShooterPawn->GetController();
+					}
+					const float Applied = UGameplayStatics::ApplyDamage(HitActor, Damage, InstigatorController, ShooterActor.Get(), UDamageType::StaticClass());
+					if (Applied > 0.f)
+					{
+						if (AGearPawn* ShooterGear = Cast<AGearPawn>(ShooterActor.Get()))
+						{
+							ShooterGear->ClientNotifyHitConfirm();
+						}
+					}
 				}
-				UGameplayStatics::ApplyDamage(HitActor, Damage, InstigatorController, ShooterActor.Get(), UDamageType::StaticClass());
 			}
 		}
 		DeactivateProjectile();
@@ -183,16 +215,37 @@ void AGearProjectile::OnProjectileOverlap(
 		return;
 	}
 
-	// Apply authoritative damage only on the server
-	if (GetWorld() && GetWorld()->GetNetMode() != NM_Client)
+	if (UWorld* World = GetWorld())
 	{
-		AController* InstigatorController = nullptr;
-		if (APawn* ShooterPawn = Cast<APawn>(ShooterActor.Get()))
+		if (UExplosionPoolSubsystem* ExpPool = World->GetSubsystem<UExplosionPoolSubsystem>())
 		{
-			InstigatorController = ShooterPawn->GetController();
+			const bool bMissile = (Kind == EProjectileKind::HomingMissile);
+			ExpPool->SpawnExplosion(
+				GetActorLocation(),
+				bMissile ? 3.4f : 1.1f,
+				bMissile ? 0.45f : 0.22f,
+				bMissile ? FLinearColor(2.8f, 0.55f, 0.1f, 1.f) : FLinearColor(0.35f, 2.0f, 2.5f, 1.f)
+			);
 		}
 
-		UGameplayStatics::ApplyDamage(OtherActor, Damage, InstigatorController, ShooterActor.Get(), UDamageType::StaticClass());
+		// Apply authoritative damage only on the server
+		if (World->GetNetMode() != NM_Client)
+		{
+			AController* InstigatorController = nullptr;
+			if (APawn* ShooterPawn = Cast<APawn>(ShooterActor.Get()))
+			{
+				InstigatorController = ShooterPawn->GetController();
+			}
+
+			const float Applied = UGameplayStatics::ApplyDamage(OtherActor, Damage, InstigatorController, ShooterActor.Get(), UDamageType::StaticClass());
+			if (Applied > 0.f)
+			{
+				if (AGearPawn* ShooterGear = Cast<AGearPawn>(ShooterActor.Get()))
+				{
+					ShooterGear->ClientNotifyHitConfirm();
+				}
+			}
+		}
 	}
 
 	DeactivateProjectile();

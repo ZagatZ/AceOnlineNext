@@ -28,6 +28,9 @@ public:
 
 	void InitializeFaction(EFactionType InFaction);
 
+	/** Called when a friendly Strategic Point tower falls — breaches Mothership shield directly. */
+	void ApplyStrategicPointBreach(float ShieldDamage);
+
 	UFUNCTION(BlueprintPure, Category = "Mothership")
 	EFactionType GetFaction() const { return Faction; }
 

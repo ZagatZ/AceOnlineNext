@@ -2,6 +2,7 @@
 #include "Combat/ProjectilePoolSubsystem.h"
 #include "Gear/GearPawn.h"
 #include "World/AceMothership.h"
+#include "World/AceStrategicPoint.h"
 #include "EngineUtils.h"
 #include "Engine/World.h"
 
@@ -24,6 +25,16 @@ void UGearWeaponComponent::SetSkillBuffs(float InFireRateMultiplier, float InDam
 	SkillDamageMult = FMath::Clamp(InDamageMultiplier, 0.25f, 3.0f);
 }
 
+void UGearWeaponComponent::SetLoadoutBonuses(float InStdDmg, float InStdFireRate, float InStdHeat, float InAdvDmg, int32 InBonusSalvo, float InLockRangeMult)
+{
+	EquipStdDmgMult = FMath::Clamp(InStdDmg, 0.5f, 5.0f);
+	EquipStdFireRateMult = FMath::Clamp(InStdFireRate, 0.5f, 3.0f);
+	EquipStdHeatMult = FMath::Clamp(InStdHeat, 0.3f, 2.0f);
+	EquipAdvDmgMult = FMath::Clamp(InAdvDmg, 0.5f, 5.0f);
+	EquipBonusSalvo = FMath::Clamp(InBonusSalvo, 0, 3);
+	EquipLockRangeMult = FMath::Clamp(InLockRangeMult, 0.5f, 2.0f);
+}
+
 void UGearWeaponComponent::SetStandardFireActive(bool bActive)
 {
 	bStandardFireActive = bActive;
@@ -36,13 +47,16 @@ void UGearWeaponComponent::FireAdvancedWeapon()
 		return;
 	}
 
-	ExecuteFire(EProjectileKind::HomingMissile, MissileSalvoCount, BaseMissileDamageMult * SkillDamageMult * AttackStatMult);
+	const int32 TotalSalvo = FMath::Clamp(MissileSalvoCount + EquipBonusSalvo, 1, 6);
+	const float TotalMult = BaseMissileDamageMult * SkillDamageMult * AttackStatMult * EquipAdvDmgMult * FormationAttackMult;
+	ExecuteFire(EProjectileKind::HomingMissile, TotalSalvo, TotalMult);
 	AdvancedCooldownRemaining = AdvancedCooldown / SkillFireRateMult;
 }
 
 void UGearWeaponComponent::FireAirBombingSalvo()
 {
-	ExecuteFire(EProjectileKind::HomingMissile, 6, BaseMissileDamageMult * 1.35f * AttackStatMult);
+	const float TotalMult = BaseMissileDamageMult * 1.35f * AttackStatMult * EquipAdvDmgMult * FormationAttackMult;
+	ExecuteFire(EProjectileKind::HomingMissile, 6, TotalMult);
 }
 
 void UGearWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -95,10 +109,11 @@ void UGearWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 
 	if (bStandardFireActive && !bOverheated && StandardCooldownRemaining <= 0.f)
 	{
-		ExecuteFire(EProjectileKind::StandardBullet, 1, BaseStandardDamageMult * SkillDamageMult * AttackStatMult);
-		StandardCooldownRemaining = StandardFireInterval / SkillFireRateMult;
+		const float TotalMult = BaseStandardDamageMult * SkillDamageMult * AttackStatMult * EquipStdDmgMult * FormationAttackMult;
+		ExecuteFire(EProjectileKind::StandardBullet, 1, TotalMult);
+		StandardCooldownRemaining = StandardFireInterval / (SkillFireRateMult * EquipStdFireRateMult);
 
-		StandardHeat += HeatPerShot;
+		StandardHeat += HeatPerShot * EquipStdHeatMult;
 		if (StandardHeat >= 100.f)
 		{
 			StandardHeat = 100.f;
@@ -120,6 +135,7 @@ void UGearWeaponComponent::UpdateTargetLock(float DeltaTime)
 	const FVector Origin = OwnerGear->GetActorLocation();
 	const FVector Forward = OwnerGear->GetActorForwardVector();
 	const float CosMaxAngle = FMath::Cos(FMath::DegreesToRadians(LockOnHalfAngleDeg));
+	const float EffectiveRange = LockOnMaxRange * EquipLockRangeMult;
 
 	AActor* BestTarget = nullptr;
 	float BestScore = -1.f;
@@ -140,7 +156,7 @@ void UGearWeaponComponent::UpdateTargetLock(float DeltaTime)
 
 		const FVector ToCandidate = Candidate->GetActorLocation() - Origin;
 		const float DistSq = ToCandidate.SizeSquared();
-		if (DistSq > FMath::Square(LockOnMaxRange) || DistSq < 1.f)
+		if (DistSq > FMath::Square(EffectiveRange) || DistSq < 1.f)
 		{
 			continue;
 		}
@@ -153,17 +169,37 @@ void UGearWeaponComponent::UpdateTargetLock(float DeltaTime)
 		}
 	}
 
-	// 2. Scan enemy Motherships (extended lock-on range for capital ships)
-	const float MothershipRangeSq = FMath::Square(LockOnMaxRange * 1.45f);
-	for (TActorIterator<AAceMothership> It(World); It; ++It)
+	// 2. Scan enemy Strategic Point (SP) Towers
+	const float SPRangeSq = FMath::Square(EffectiveRange * 1.25f);
+	for (TActorIterator<AAceStrategicPoint> It(World); It; ++It)
 	{
-		AAceMothership* Ship = *It;
-		if (!IsValid(Ship) || Ship->IsDestroyed())
+		AAceStrategicPoint* Tower = *It;
+		if (!IsValid(Tower) || Tower->IsDestroyed() || Tower->GetFaction() == OwnerGear->GetFaction())
 		{
 			continue;
 		}
 
-		if (Ship->GetFaction() == OwnerGear->GetFaction())
+		const FVector ToTower = Tower->GetActorLocation() - Origin;
+		const float DistSq = ToTower.SizeSquared();
+		if (DistSq > SPRangeSq || DistSq < 1.f)
+		{
+			continue;
+		}
+
+		const float Dot = FVector::DotProduct(Forward, ToTower.GetSafeNormal());
+		if (Dot >= CosMaxAngle && Dot > BestScore)
+		{
+			BestScore = Dot;
+			BestTarget = Tower;
+		}
+	}
+
+	// 3. Scan enemy Motherships
+	const float MothershipRangeSq = FMath::Square(EffectiveRange * 1.5f);
+	for (TActorIterator<AAceMothership> It(World); It; ++It)
+	{
+		AAceMothership* Ship = *It;
+		if (!IsValid(Ship) || Ship->IsDestroyed() || Ship->GetFaction() == OwnerGear->GetFaction())
 		{
 			continue;
 		}
@@ -217,7 +253,7 @@ void UGearWeaponComponent::ServerFireWeapon_Implementation(
 	float DamageMultiplier)
 {
 	const int32 ClampedSalvo = FMath::Clamp(SalvoCount, 1, 6);
-	const float ClampedMult = FMath::Clamp(DamageMultiplier, 0.25f, 4.0f);
+	const float ClampedMult = FMath::Clamp(DamageMultiplier, 0.25f, 8.0f);
 	MulticastSpawnProjectile(Kind, SpawnLocation, SpawnRotation, TargetActor, ClampedSalvo, ClampedMult);
 }
 

@@ -99,3 +99,16 @@ AGearProjectile* UProjectilePoolSubsystem::SpawnPooledProjectile(
 
 	return Selected;
 }
+
+int32 UProjectilePoolSubsystem::GetActiveCount() const
+{
+	int32 Count = 0;
+	for (const TObjectPtr<AGearProjectile>& Entry : Pool)
+	{
+		if (IsValid(Entry) && Entry->IsActiveInPool())
+		{
+			++Count;
+		}
+	}
+	return Count;
+}

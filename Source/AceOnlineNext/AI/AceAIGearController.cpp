@@ -1,6 +1,7 @@
 #include "AI/AceAIGearController.h"
 #include "Gear/GearPawn.h"
 #include "World/AceMothership.h"
+#include "World/AceStrategicPoint.h"
 #include "Movement/GearFlightMovementComponent.h"
 #include "Combat/GearWeaponComponent.h"
 #include "EngineUtils.h"
@@ -43,6 +44,10 @@ void AAceAIGearController::Tick(float DeltaTime)
 		else if (AAceMothership* TargetShip = Cast<AAceMothership>(CurrentTarget.Get()))
 		{
 			bTargetInvalid = TargetShip->IsDestroyed();
+		}
+		else if (AAceStrategicPoint* TargetTower = Cast<AAceStrategicPoint>(CurrentTarget.Get()))
+		{
+			bTargetInvalid = TargetTower->IsDestroyed();
 		}
 	}
 
@@ -157,16 +162,29 @@ void AAceAIGearController::AcquireTarget(AGearPawn* SelfGear)
 		}
 	}
 
-	// If no close Gear (< 180m) or 35% assault priority, strike the enemy Mothership!
-	if (!BestTarget || BestDistSq > FMath::Square(18000.f) || FMath::FRand() < 0.30f)
+	// If no close Gear (< 180m) or 35% assault priority, strike enemy Strategic Points or Mothership!
+	if (!BestTarget || BestDistSq > FMath::Square(18000.f) || FMath::FRand() < 0.32f)
 	{
-		for (TActorIterator<AAceMothership> It(World); It; ++It)
+		for (TActorIterator<AAceStrategicPoint> It(World); It; ++It)
 		{
-			AAceMothership* Ship = *It;
-			if (IsValid(Ship) && !Ship->IsDestroyed() && Ship->GetFaction() != SelfGear->GetFaction())
+			AAceStrategicPoint* Tower = *It;
+			if (IsValid(Tower) && !Tower->IsDestroyed() && Tower->GetFaction() != SelfGear->GetFaction())
 			{
-				BestTarget = Ship;
+				BestTarget = Tower;
 				break;
+			}
+		}
+
+		if (!BestTarget || FMath::FRand() < 0.5f)
+		{
+			for (TActorIterator<AAceMothership> It(World); It; ++It)
+			{
+				AAceMothership* Ship = *It;
+				if (IsValid(Ship) && !Ship->IsDestroyed() && Ship->GetFaction() != SelfGear->GetFaction())
+				{
+					BestTarget = Ship;
+					break;
+				}
 			}
 		}
 	}

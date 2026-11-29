@@ -254,11 +254,13 @@ void UGearFlightMovementComponent::SimulateStep(const FGearFlightInput& Input)
 
 	// Linear speed & throttle
 	const float MinAllowedSpeed = FlightParams.bCanReverseFlight ? -FlightParams.MinSpeed : (FlightParams.bCanHover ? 0.f : FlightParams.MinSpeed);
-	const float MaxAllowedSpeed = bIsBoosting ? FlightParams.BoostSpeed : FlightParams.MaxNormalSpeed;
+	const float EffectiveNormalMax = FlightParams.MaxNormalSpeed * FormationSpeedMult;
+	const float EffectiveBoostSpeed = FlightParams.BoostSpeed * FormationSpeedMult;
+	const float MaxAllowedSpeed = bIsBoosting ? EffectiveBoostSpeed : EffectiveNormalMax;
 
 	if (bIsBoosting)
 	{
-		CurrentSpeed = FMath::FInterpConstantTo(CurrentSpeed, FlightParams.BoostSpeed, Dt, FlightParams.Acceleration * 1.8f);
+		CurrentSpeed = FMath::FInterpConstantTo(CurrentSpeed, EffectiveBoostSpeed, Dt, FlightParams.Acceleration * 1.8f);
 	}
 	else if (Input.Throttle > 0.05f)
 	{
@@ -268,9 +270,9 @@ void UGearFlightMovementComponent::SimulateStep(const FGearFlightInput& Input)
 	{
 		CurrentSpeed = FMath::FInterpConstantTo(CurrentSpeed, MinAllowedSpeed, Dt, FlightParams.Deceleration * FMath::Abs(Input.Throttle));
 	}
-	else if (CurrentSpeed > FlightParams.MaxNormalSpeed)
+	else if (CurrentSpeed > EffectiveNormalMax)
 	{
-		CurrentSpeed = FMath::FInterpConstantTo(CurrentSpeed, FlightParams.MaxNormalSpeed, Dt, FlightParams.Deceleration);
+		CurrentSpeed = FMath::FInterpConstantTo(CurrentSpeed, EffectiveNormalMax, Dt, FlightParams.Deceleration);
 	}
 
 	// Compute velocity vector + lateral barrel roll impulse

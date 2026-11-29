@@ -1,6 +1,7 @@
 #include "World/AceMothership.h"
 #include "Gear/GearPawn.h"
 #include "Combat/ProjectilePoolSubsystem.h"
+#include "Combat/ExplosionPoolSubsystem.h"
 #include "Core/AceGameMode.h"
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -274,10 +275,38 @@ float AAceMothership::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 	return DamageAmount;
 }
 
+void AAceMothership::ApplyStrategicPointBreach(float ShieldDamage)
+{
+	if (!HasAuthority() || bIsDestroyed)
+	{
+		return;
+	}
+
+	TimeSinceLastHit = 0.f;
+	if (CurrentShield > 0.f)
+	{
+		const float Absorbed = FMath::Min(CurrentShield, ShieldDamage);
+		CurrentShield -= Absorbed;
+		ShieldDamage -= Absorbed;
+	}
+	if (ShieldDamage > 0.f)
+	{
+		CurrentEnergy = FMath::Max(1.f, CurrentEnergy - ShieldDamage);
+	}
+}
+
 void AAceMothership::OnRep_IsDestroyed()
 {
 	if (bIsDestroyed)
 	{
+		if (UWorld* World = GetWorld())
+		{
+			if (UExplosionPoolSubsystem* ExpPool = World->GetSubsystem<UExplosionPoolSubsystem>())
+			{
+				ExpPool->SpawnExplosion(GetActorLocation(), 28.f, 1.8f, FLinearColor(3.0f, 0.65f, 0.15f, 1.f));
+			}
+		}
+
 		SetActorHiddenInGame(true);
 		SetActorEnableCollision(false);
 	}

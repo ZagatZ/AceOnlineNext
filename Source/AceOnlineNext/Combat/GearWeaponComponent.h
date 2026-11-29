@@ -42,6 +42,12 @@ public:
 	/** RPG Attack stat multiplier from FAceProgressionState. */
 	void SetAttackStatMultiplier(float InAttackMultiplier) { AttackStatMult = FMath::Clamp(InAttackMultiplier, 0.5f, 4.0f); }
 
+	/** Equipment, +1..+15 Enchanting, and Prefix/Suffix multipliers from UGearEquipmentComponent. */
+	void SetLoadoutBonuses(float InStdDmg, float InStdFireRate, float InStdHeat, float InAdvDmg, int32 InBonusSalvo, float InLockRangeMult);
+
+	/** Squadron Formation Attack multiplier (Triangle Formation +15%). */
+	void SetFormationAttackMultiplier(float InFormationMult) { FormationAttackMult = FMath::Clamp(InFormationMult, 0.5f, 2.0f); }
+
 	/** Returns the currently locked enemy Gear or enemy Mothership (if any). */
 	UFUNCTION(BlueprintPure, Category = "Combat|LockOn")
 	AActor* GetLockedTarget() const { return LockedTarget.Get(); }
@@ -121,6 +127,14 @@ private:
 	float SkillFireRateMult = 1.0f;
 	float SkillDamageMult = 1.0f;
 	float AttackStatMult = 1.0f;
+	float FormationAttackMult = 1.0f;
+
+	float EquipStdDmgMult = 1.0f;
+	float EquipStdFireRateMult = 1.0f;
+	float EquipStdHeatMult = 1.0f;
+	float EquipAdvDmgMult = 1.0f;
+	int32 EquipBonusSalvo = 0;
+	float EquipLockRangeMult = 1.0f;
 
 	TWeakObjectPtr<AActor> LockedTarget;
 };

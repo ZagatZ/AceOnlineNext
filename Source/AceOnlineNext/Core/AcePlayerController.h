@@ -16,8 +16,9 @@ struct FAceHudNotice
 
 /**
  * PlayerController implementing authentic AceOnline cursor-follow virtual joystick steering,
- * runtime Enhanced Input bindings (4 Gears, SP skills, 6-stat RPG panel, Landing, Mothership War),
- * and a lightweight local combat notice feed for AAceHUD.
+ * runtime Enhanced Input bindings (4 Gears, SP skills, 6-stat RPG panel, Hangar/Enchanting,
+ * Repair Kits, Formations, Landing, Mothership War, Stress Test Telemetry),
+ * and local HUD flash timers (Hit Confirm, Missile Warning, Combat Feed).
  */
 UCLASS()
 class ACEONLINENEXT_API AAcePlayerController : public APlayerController
@@ -37,15 +38,25 @@ public:
 	/** Update virtual steering cursor from mouse delta (clamped to unit steering circle). */
 	void AccumulateVirtualCursor(const FVector2D& MouseDelta);
 
-	/** Normalized cursor position in [-1, 1] x [-1, 1] for AceOnline virtual joystick HUD & flight. */
 	UFUNCTION(BlueprintPure, Category = "AceOnline|Input")
 	FVector2D GetVirtualCursor() const { return VirtualCursor; }
 
-	/** Toggle the AceOnline 6-stat allocation overlay ([K]). */
-	void ToggleStatPanel() { bShowStatPanel = !bShowStatPanel; }
-	bool IsStatPanelVisible() const { return bShowStatPanel; }
+	// Overlay toggles
+	void ToggleStatPanel()      { bShowStatPanel = !bShowStatPanel; if (bShowStatPanel) bShowHangarPanel = false; }
+	void ToggleHangarPanel()    { bShowHangarPanel = !bShowHangarPanel; if (bShowHangarPanel) bShowStatPanel = false; }
+	void ToggleTelemetryPanel() { bShowTelemetryPanel = !bShowTelemetryPanel; }
 
-	/** Push a transient combat / progression notice (EVADE, LEVEL UP, KILL, MOTHERSHIP). */
+	bool IsStatPanelVisible() const      { return bShowStatPanel; }
+	bool IsHangarPanelVisible() const    { return bShowHangarPanel; }
+	bool IsTelemetryPanelVisible() const { return bShowTelemetryPanel; }
+
+	// Combat feedback flashes
+	void TriggerHitConfirm()    { HitConfirmTimer = 0.22f; }
+	void TriggerMissileWarning(){ MissileWarningTimer = 1.6f; }
+	bool IsHitConfirmActive() const    { return HitConfirmTimer > 0.f; }
+	bool IsMissileWarningActive() const{ return MissileWarningTimer > 0.f; }
+
+	/** Push a transient combat / progression notice. */
 	void PushHudNotice(const FString& InText, const FLinearColor& InColor, float Duration = 3.5f);
 	const TArray<FAceHudNotice>& GetHudNotices() const { return HudNotices; }
 
@@ -76,7 +87,6 @@ public:
 	UPROPERTY()
 	TObjectPtr<UInputAction> RuntimeFireAdvanced;
 
-	// AceOnline class switching, SP skills, camera toggle, AI wave, landing & RPG stats
 	UPROPERTY()
 	TObjectPtr<UInputAction> RuntimeSelectBGear;
 
@@ -99,6 +109,24 @@ public:
 	TObjectPtr<UInputAction> RuntimeSkillF3;
 
 	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeToggleTelemetry;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeEnchantStandard;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeEnchantAdvanced;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeEnchantArmor;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeGambleWeapon;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeStressTestWave;
+
+	UPROPERTY()
 	TObjectPtr<UInputAction> RuntimeToggleCamera;
 
 	UPROPERTY()
@@ -111,7 +139,25 @@ public:
 	TObjectPtr<UInputAction> RuntimeToggleStats;
 
 	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeToggleHangar;
+
+	UPROPERTY()
 	TObjectPtr<UInputAction> RuntimeStartMothershipWar;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeCycleFormation;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeBuySupplyBundle;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeUseShieldKit;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeUseEnergyKit;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeUseSPKit;
 
 	UPROPERTY()
 	TObjectPtr<UInputAction> RuntimeStatAttack;
@@ -134,6 +180,13 @@ public:
 private:
 	FVector2D VirtualCursor = FVector2D::ZeroVector;
 	float CursorSensitivity = 0.032f;
+
 	bool bShowStatPanel = false;
+	bool bShowHangarPanel = false;
+	bool bShowTelemetryPanel = false;
+
+	float HitConfirmTimer = 0.f;
+	float MissileWarningTimer = 0.f;
+
 	TArray<FAceHudNotice> HudNotices;
 };

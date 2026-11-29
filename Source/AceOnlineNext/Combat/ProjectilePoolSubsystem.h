@@ -32,6 +32,9 @@ public:
 		float TurnRateDegPerSec = 180.f
 	);
 
+	int32 GetActiveCount() const;
+	int32 GetPoolCapacity() const { return Pool.Num(); }
+
 private:
 	AGearProjectile* CreateNewPoolEntry();
 

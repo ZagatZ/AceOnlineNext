@@ -40,6 +40,9 @@ public:
 	/** Apply Fuel & Agility RPG stat bonuses. */
 	void SetStatBonuses(float InTurnRateMultiplier, float InExtraMaxBoost);
 
+	/** Squadron Arrow Formation speed multiplier (+15%). */
+	void SetFormationSpeedMultiplier(float InSpeedMult) { FormationSpeedMult = FMath::Clamp(InSpeedMult, 0.7f, 1.5f); }
+
 	/** Refill boost gauge (used by I-Gear Frenzy / Overdrive / Base Repair). */
 	void RefillBoost(float Amount) { BoostEnergy = FMath::Clamp(BoostEnergy + Amount, 0.f, MaxBoostEnergy); }
 
@@ -101,6 +104,7 @@ private:
 	float BaseMaxBoostEnergy = 100.f;
 	float MaxBoostEnergy = 100.f;
 	float StatTurnMultiplier = 1.0f;
+	float FormationSpeedMult = 1.0f;
 	bool bIsBoosting = false;
 	bool bIsRolling = false;
 	bool bInSiegeMode = false;

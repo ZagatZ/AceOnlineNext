@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
 #include "Data/GearTypes.h"
+#include "Data/GearEquipmentTypes.h"
 #include "GearPawn.generated.h"
 
 class UBoxComponent;
@@ -12,6 +13,7 @@ class USpringArmComponent;
 class UCameraComponent;
 class UGearFlightMovementComponent;
 class UGearWeaponComponent;
+class UGearEquipmentComponent;
 class UGearDataAsset;
 class UInputMappingContext;
 class UInputAction;
@@ -19,11 +21,12 @@ struct FInputActionValue;
 
 /**
  * Playable & AI-capable AceOnline Gear Pawn (B-Gear, I-Gear, A-Gear, M-Gear).
- * Features:
+ * Full AceOnline feature set:
  * - Multi-part procedural sci-fi fighter silhouette & faction livery (BCU Blue / ANI Red)
- * - Authentic AceOnline 6-stat RPG progression (ATK/DEF/FUEL/SPI/AGI/SHD), XP, Leveling & SPI
- * - Agility Evasion rolls & Defense mitigation
- * - Base Landing/Takeoff rapid repair, SP skills, camera toggle, and Iris-friendly replication
+ * - 6-stat RPG progression (ATK/DEF/FUEL/SPI/AGI/SHD), XP, Leveling & SPI persistence
+ * - +0..+15 Equipment Enchanting, Prefix/Suffix Gambling, Instant Repair Kits (Z/X/V)
+ * - Squadron Formation Buffs (Triangle / Arrow / Diamond / Star)
+ * - Base Landing/Takeoff rapid repair, Warp Gate travel, SP skills, and Iris-friendly replication
  */
 UCLASS()
 class ACEONLINENEXT_API AGearPawn : public APawn
@@ -45,6 +48,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Gear|Identity")
 	EGearType GetGearType() const { return GearType; }
 
+	UFUNCTION(BlueprintPure, Category = "Gear|Identity")
+	EAceFormationType GetActiveFormation() const { return ActiveFormation; }
+
+	UFUNCTION(BlueprintPure, Category = "Gear|Components")
+	UGearEquipmentComponent* GetEquipmentComponent() const { return EquipmentComponent; }
+
 	UFUNCTION(BlueprintPure, Category = "Gear|Stats")
 	float GetCurrentEnergy() const { return CurrentEnergy; }
 
@@ -55,13 +64,16 @@ public:
 	float GetCurrentSP() const { return CurrentSP; }
 
 	UFUNCTION(BlueprintPure, Category = "Gear|Stats")
-	float GetEffectiveMaxShield() const { return CombatStats.MaxShield + Progression.GetShieldBonus(); }
+	float GetEffectiveMaxEnergy() const;
+
+	UFUNCTION(BlueprintPure, Category = "Gear|Stats")
+	float GetEffectiveMaxShield() const;
 
 	UFUNCTION(BlueprintPure, Category = "Gear|Stats")
 	float GetEffectiveMaxSP() const { return CombatStats.MaxSP + Progression.GetSPBonus(); }
 
 	UFUNCTION(BlueprintPure, Category = "Gear|Stats")
-	float GetEnergyRatio() const { return CombatStats.MaxEnergy > 0.f ? CurrentEnergy / CombatStats.MaxEnergy : 0.f; }
+	float GetEnergyRatio() const { const float MaxE = GetEffectiveMaxEnergy(); return MaxE > 0.f ? CurrentEnergy / MaxE : 0.f; }
 
 	UFUNCTION(BlueprintPure, Category = "Gear|Stats")
 	float GetShieldRatio() const { const float MaxS = GetEffectiveMaxShield(); return MaxS > 0.f ? CurrentShield / MaxS : 0.f; }
@@ -84,7 +96,6 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Gear|Flight")
 	bool IsLanded() const { return bIsLanded; }
 
-	/** Returns true if this Gear is within docking range of a friendly AAceLandingPad. */
 	UFUNCTION(BlueprintPure, Category = "Gear|Flight")
 	bool IsNearFriendlyLandingPad() const;
 
@@ -93,21 +104,40 @@ public:
 	/** Apply an AceOnline Gear class preset (B / I / A / M) on server or local preview. */
 	void ApplyGearPreset(EGearType NewType, bool bResetVitals = true);
 
-	/** Restore persisted RPG build & stats after respawn. */
+	/** Restore persisted RPG build & loadout after respawn or SaveGame load. */
 	void RestoreProgression(const FAceProgressionState& SavedState);
 
-	/** Award XP & SPI on server (handles Level-Ups and client notifications). */
+	/** Called whenever equipment/enchanting changes to refresh Weapon/Shield/Energy bonuses. */
+	void OnEquipmentChanged();
+
+	/** Server-authoritative SPI expenditure for Enchanting, Gambling, and Hangar Shop. */
+	bool TrySpendSPI(int32 Cost);
+
+	/** Award XP & SPI on server (handles Level-Ups, SaveGame persistence & client notifications). */
 	void AwardCombatRewards(int32 XPAmount, int32 SPIAmount, bool bCountAsKill);
 
 	/** Restore shield/energy (used by M-Gear Repair Field). */
 	void ReceiveSupportRepair(float ShieldAmount, float EnergyAmount);
 
-	/** Rapid restore when docked/flying inside friendly Nation Landing Pad. */
+	/** Rapid restore when docked on friendly Base Pad or consuming Repair Kits. */
 	void ReceiveBaseDockRepair(float ShieldAmount, float EnergyAmount, float SPAmount, float BoostAmount);
 
-	/** Send a HUD combat/progression message to the owning player. */
+	/** Warp Gate support with brief arrival cooldown. */
+	bool CanUseWarpGate() const { return WarpCooldownRemaining <= 0.f; }
+	void ExecuteWarpTo(const FVector& Destination, const FString& GateLabel);
+
+	/** Persist/Restore local pilot progression & enchanted loadout to SaveGame slot. */
+	void SavePilotProfile();
+	void LoadPilotProfileIfPlayer();
+
+	/** Local visual alert when an enemy homing missile targets this Gear. */
+	void NotifyLocalMissileWarning();
+
 	UFUNCTION(Client, Reliable)
 	void ClientNotifyCombatEvent(const FString& Message, FLinearColor Color);
+
+	UFUNCTION(Client, Unreliable)
+	void ClientNotifyHitConfirm();
 
 protected:
 	// Core components
@@ -147,11 +177,14 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<UGearWeaponComponent> WeaponComponent;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	TObjectPtr<UGearEquipmentComponent> EquipmentComponent;
+
 	// Optional Data-driven Gear configuration asset
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Gear|Config")
 	TObjectPtr<UGearDataAsset> GearConfig;
 
-	// Optional Editor Enhanced Input Assets (falls back to AAcePlayerController runtime actions)
+	// Optional Editor Enhanced Input Assets
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Input")
 	TObjectPtr<UInputMappingContext> FlightMappingContext;
 
@@ -185,6 +218,9 @@ protected:
 
 	UPROPERTY(ReplicatedUsing = OnRep_GearType, EditAnywhere, BlueprintReadOnly, Category = "Gear|Identity")
 	EGearType GearType = EGearType::BGear;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Formation, BlueprintReadOnly, Category = "Gear|Formation")
+	EAceFormationType ActiveFormation = EAceFormationType::None;
 
 	UPROPERTY(ReplicatedUsing = OnRep_Progression, BlueprintReadOnly, Category = "Gear|Progression")
 	FAceProgressionState Progression;
@@ -222,6 +258,9 @@ protected:
 	UFUNCTION()
 	void OnRep_Progression();
 
+	UFUNCTION()
+	void OnRep_Formation();
+
 	// Server RPCs
 	UFUNCTION(Server, Reliable)
 	void ServerSelectGearType(EGearType NewType);
@@ -233,6 +272,9 @@ protected:
 	void ServerRequestSpawnAIWave();
 
 	UFUNCTION(Server, Reliable)
+	void ServerRequestStressTestWave();
+
+	UFUNCTION(Server, Reliable)
 	void ServerToggleLanding();
 
 	UFUNCTION(Server, Reliable)
@@ -240,6 +282,21 @@ protected:
 
 	UFUNCTION(Server, Reliable)
 	void ServerRequestMothershipWar();
+
+	UFUNCTION(Server, Reliable)
+	void ServerCycleFormation();
+
+	UFUNCTION(Server, Reliable)
+	void ServerEnchantSlot(int32 SlotIndex);
+
+	UFUNCTION(Server, Reliable)
+	void ServerGambleWeapon();
+
+	UFUNCTION(Server, Reliable)
+	void ServerBuySupplyBundle();
+
+	UFUNCTION(Server, Reliable)
+	void ServerUseRepairKit(int32 KitType);
 
 	// Input handlers
 	void HandlePitchYaw(const FInputActionValue& Value);
@@ -262,9 +319,22 @@ protected:
 	void HandleSkillF3();
 	void HandleToggleCamera();
 	void HandleSpawnAIWave();
+	void HandleStressTestWave();
 	void HandleToggleLanding();
 	void HandleToggleStats();
+	void HandleToggleHangar();
+	void HandleToggleTelemetry();
 	void HandleStartMothershipWar();
+	void HandleCycleFormation();
+
+	void HandleEnchantStandard();
+	void HandleEnchantAdvanced();
+	void HandleEnchantArmor();
+	void HandleGambleWeapon();
+	void HandleBuySupplyBundle();
+	void HandleUseShieldKit();
+	void HandleUseEnergyKit();
+	void HandleUseSPKit();
 
 	void HandleAllocAttack();
 	void HandleAllocDefense();
@@ -276,6 +346,7 @@ protected:
 private:
 	void ApplyGearConfig();
 	void ApplyProgressionBonuses();
+	void ApplyFormationBonuses();
 	void UpdateChassisSilhouette();
 	void ApplyFactionLivery();
 	void UpdateSkillBuffs();
@@ -289,6 +360,9 @@ private:
 	FGearCombatStats CombatStats;
 	float TimeSinceLastHit = 0.f;
 	float FrenzyTimeRemaining = 0.f;
+	float WarpCooldownRemaining = 0.f;
+	bool bGambleToggleAdvanced = false;
+	bool bProfileLoaded = false;
 
 	float InputRoll = 0.f;
 	float InputThrottle = 0.f;

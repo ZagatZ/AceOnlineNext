@@ -7,7 +7,10 @@
 #include "Camera/CameraComponent.h"
 #include "Movement/GearFlightMovementComponent.h"
 #include "Combat/GearWeaponComponent.h"
+#include "Combat/GearEquipmentComponent.h"
+#include "Combat/ExplosionPoolSubsystem.h"
 #include "World/AceLandingPad.h"
+#include "Save/AceSaveGame.h"
 #include "Data/GearDataAsset.h"
 #include "Core/AcePlayerController.h"
 #include "Core/AceGameMode.h"
@@ -16,6 +19,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Engine/LocalPlayer.h"
 #include "EngineUtils.h"
+#include "Kismet/GameplayStatics.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Net/UnrealNetwork.h"
 
@@ -28,14 +32,14 @@ AGearPawn::AGearPawn()
 	SetReplicateMovement(false); // Handled via quantized FReplicatedFlightState in UGearFlightMovementComponent
 	NetUpdateFrequency = 30.f;
 	MinNetUpdateFrequency = 4.f;
-	NetCullDistanceSquared = FMath::Square(55000.f); // 550m relevancy radius
+	NetCullDistanceSquared = FMath::Square(60000.f);
 
 	RootCollision = CreateDefaultSubobject<UBoxComponent>(TEXT("RootCollision"));
 	RootCollision->InitBoxExtent(FVector(135.f, 130.f, 48.f));
 	RootCollision->SetCollisionProfileName(TEXT("Pawn"));
 	RootComponent = RootCollision;
 
-	// Procedural multi-part fighter assembly (immediately looks like an AceOnline Gear with zero external assets)
+	// Procedural multi-part fighter assembly
 	ChassisMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("ChassisMesh"));
 	ChassisMesh->SetupAttachment(RootComponent);
 	ChassisMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -72,7 +76,7 @@ AGearPawn::AGearPawn()
 	if (ConeMesh.Succeeded())
 	{
 		ChassisMesh->SetStaticMesh(ConeMesh.Object);
-		ChassisMesh->SetRelativeRotation(FRotator(-90.f, 0.f, 0.f)); // Nose toward +X
+		ChassisMesh->SetRelativeRotation(FRotator(-90.f, 0.f, 0.f));
 		ChassisMesh->SetRelativeScale3D(FVector(0.85f, 0.55f, 2.4f));
 	}
 	if (CubeMesh.Succeeded())
@@ -118,6 +122,7 @@ AGearPawn::AGearPawn()
 	FlightMovement->UpdatedComponent = RootComponent;
 
 	WeaponComponent = CreateDefaultSubobject<UGearWeaponComponent>(TEXT("WeaponComponent"));
+	EquipmentComponent = CreateDefaultSubobject<UGearEquipmentComponent>(TEXT("EquipmentComponent"));
 }
 
 void AGearPawn::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -126,6 +131,7 @@ void AGearPawn::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetim
 
 	DOREPLIFETIME(AGearPawn, Faction);
 	DOREPLIFETIME(AGearPawn, GearType);
+	DOREPLIFETIME(AGearPawn, ActiveFormation);
 	DOREPLIFETIME(AGearPawn, Progression);
 	DOREPLIFETIME(AGearPawn, CurrentEnergy);
 	DOREPLIFETIME(AGearPawn, CurrentShield);
@@ -141,6 +147,8 @@ void AGearPawn::BeginPlay()
 	Super::BeginPlay();
 	ApplyGearConfig();
 	ApplyFactionLivery();
+	OnEquipmentChanged();
+	ApplyFormationBonuses();
 
 	if (APlayerController* PC = Cast<APlayerController>(GetController()))
 	{
@@ -154,21 +162,27 @@ void AGearPawn::BeginPlay()
 	}
 }
 
+float AGearPawn::GetEffectiveMaxEnergy() const
+{
+	const float ArmorBonus = EquipmentComponent ? EquipmentComponent->GetLoadout().GetArmorBonusEnergy() : 0.f;
+	return CombatStats.MaxEnergy + ArmorBonus;
+}
+
+float AGearPawn::GetEffectiveMaxShield() const
+{
+	const float ArmorBonus = EquipmentComponent ? EquipmentComponent->GetLoadout().GetArmorBonusShield() : 0.f;
+	return CombatStats.MaxShield + Progression.GetShieldBonus() + ArmorBonus;
+}
+
 void AGearPawn::SetFaction(EFactionType NewFaction)
 {
 	Faction = NewFaction;
 	ApplyFactionLivery();
 }
 
-void AGearPawn::OnRep_Faction()
-{
-	ApplyFactionLivery();
-}
-
-void AGearPawn::OnRep_Progression()
-{
-	ApplyProgressionBonuses();
-}
+void AGearPawn::OnRep_Faction() { ApplyFactionLivery(); }
+void AGearPawn::OnRep_Progression() { ApplyProgressionBonuses(); }
+void AGearPawn::OnRep_Formation() { ApplyFormationBonuses(); }
 
 void AGearPawn::RestoreProgression(const FAceProgressionState& SavedState)
 {
@@ -177,10 +191,89 @@ void AGearPawn::RestoreProgression(const FAceProgressionState& SavedState)
 
 	if (HasAuthority())
 	{
-		CurrentEnergy = CombatStats.MaxEnergy;
+		CurrentEnergy = GetEffectiveMaxEnergy();
 		CurrentShield = GetEffectiveMaxShield();
 		CurrentSP = GetEffectiveMaxSP();
 	}
+}
+
+void AGearPawn::SavePilotProfile()
+{
+	// Persist only for human players on the authoritative machine
+	if (!HasAuthority() || !IsPlayerControlled())
+	{
+		return;
+	}
+
+	if (UAceSaveGame* SaveObj = Cast<UAceSaveGame>(UGameplayStatics::CreateSaveGameObject(UAceSaveGame::StaticClass())))
+	{
+		SaveObj->SavedGearType = GearType;
+		SaveObj->SavedProgression = Progression;
+		if (EquipmentComponent)
+		{
+			SaveObj->SavedLoadout = EquipmentComponent->GetLoadout();
+		}
+		UGameplayStatics::SaveGameToSlot(SaveObj, TEXT("AceOnlineNext_PilotSlot0"), 0);
+	}
+}
+
+void AGearPawn::LoadPilotProfileIfPlayer()
+{
+	if (!HasAuthority() || !IsPlayerControlled() || bProfileLoaded)
+	{
+		return;
+	}
+	bProfileLoaded = true;
+
+	if (UGameplayStatics::DoesSaveGameExist(TEXT("AceOnlineNext_PilotSlot0"), 0))
+	{
+		if (UAceSaveGame* Loaded = Cast<UAceSaveGame>(UGameplayStatics::LoadGameFromSlot(TEXT("AceOnlineNext_PilotSlot0"), 0)))
+		{
+			ApplyGearPreset(Loaded->SavedGearType, false);
+			Progression = Loaded->SavedProgression;
+			if (EquipmentComponent)
+			{
+				EquipmentComponent->RestoreLoadout(Loaded->SavedLoadout);
+			}
+			ApplyProgressionBonuses();
+			OnEquipmentChanged();
+
+			CurrentEnergy = GetEffectiveMaxEnergy();
+			CurrentShield = GetEffectiveMaxShield();
+			CurrentSP = GetEffectiveMaxSP();
+
+			ClientNotifyCombatEvent(
+				FString::Printf(TEXT("PILOT LOADED: Lv.%d %s (%d SPI)"), Progression.Level, *AceGearPresets::GetGearShortName(GearType), Progression.SPI),
+				FLinearColor(0.35f, 1.f, 0.7f, 1.f)
+			);
+		}
+	}
+}
+
+void AGearPawn::OnEquipmentChanged()
+{
+	if (WeaponComponent && EquipmentComponent)
+	{
+		const FAceLoadoutState& L = EquipmentComponent->GetLoadout();
+		WeaponComponent->SetLoadoutBonuses(
+			L.GetStandardDamageMultiplier(),
+			L.GetStandardFireRateMultiplier(),
+			L.GetStandardHeatMultiplier(),
+			L.GetAdvancedDamageMultiplier(),
+			L.GetBonusMissileSalvo(),
+			L.GetLockRangeMultiplier()
+		);
+	}
+}
+
+bool AGearPawn::TrySpendSPI(int32 Cost)
+{
+	if (!HasAuthority() || Cost < 0 || Progression.SPI < Cost)
+	{
+		return false;
+	}
+	Progression.SPI -= Cost;
+	return true;
 }
 
 void AGearPawn::ApplyGearConfig()
@@ -190,14 +283,8 @@ void AGearPawn::ApplyGearConfig()
 		GearType = GearConfig->GearType;
 		CombatStats = GearConfig->CombatStats;
 
-		if (FlightMovement)
-		{
-			FlightMovement->ApplyFlightParams(GearConfig->FlightParams, CombatStats.MaxBoostEnergy);
-		}
-		if (WeaponComponent)
-		{
-			WeaponComponent->ApplyCombatStats(CombatStats);
-		}
+		if (FlightMovement) FlightMovement->ApplyFlightParams(GearConfig->FlightParams, CombatStats.MaxBoostEnergy);
+		if (WeaponComponent) WeaponComponent->ApplyCombatStats(CombatStats);
 
 		if (UStaticMesh* LoadedMesh = GearConfig->ChassisMesh.LoadSynchronous())
 		{
@@ -214,7 +301,7 @@ void AGearPawn::ApplyGearConfig()
 
 		if (HasAuthority())
 		{
-			CurrentEnergy = CombatStats.MaxEnergy;
+			CurrentEnergy = GetEffectiveMaxEnergy();
 			CurrentShield = GetEffectiveMaxShield();
 			CurrentSP = GetEffectiveMaxSP();
 		}
@@ -248,11 +335,13 @@ void AGearPawn::ApplyGearPreset(EGearType NewType, bool bResetVitals)
 	}
 
 	ApplyProgressionBonuses();
+	ApplyFormationBonuses();
+	OnEquipmentChanged();
 	UpdateChassisSilhouette();
 
 	if (HasAuthority() && bResetVitals)
 	{
-		CurrentEnergy = CombatStats.MaxEnergy;
+		CurrentEnergy = GetEffectiveMaxEnergy();
 		CurrentShield = GetEffectiveMaxShield();
 		CurrentSP = GetEffectiveMaxSP();
 	}
@@ -271,21 +360,32 @@ void AGearPawn::ApplyProgressionBonuses()
 	}
 }
 
+void AGearPawn::ApplyFormationBonuses()
+{
+	if (WeaponComponent)
+	{
+		const float AtkMult = (ActiveFormation == EAceFormationType::Triangle) ? 1.15f : 1.0f;
+		WeaponComponent->SetFormationAttackMultiplier(AtkMult);
+	}
+
+	if (FlightMovement)
+	{
+		const float SpdMult = (ActiveFormation == EAceFormationType::Arrow) ? 1.15f : 1.0f;
+		FlightMovement->SetFormationSpeedMultiplier(SpdMult);
+	}
+}
+
 void AGearPawn::OnRep_GearType()
 {
 	FGearFlightParams PresetFlight;
 	AceGearPresets::GetPreset(GearType, PresetFlight, CombatStats);
 
-	if (FlightMovement)
-	{
-		FlightMovement->ApplyFlightParams(PresetFlight, CombatStats.MaxBoostEnergy);
-	}
-	if (WeaponComponent)
-	{
-		WeaponComponent->ApplyCombatStats(CombatStats);
-	}
+	if (FlightMovement) FlightMovement->ApplyFlightParams(PresetFlight, CombatStats.MaxBoostEnergy);
+	if (WeaponComponent) WeaponComponent->ApplyCombatStats(CombatStats);
 
 	ApplyProgressionBonuses();
+	ApplyFormationBonuses();
+	OnEquipmentChanged();
 	UpdateChassisSilhouette();
 }
 
@@ -296,11 +396,9 @@ void AGearPawn::UpdateChassisSilhouette()
 		return;
 	}
 
-	// Authentic distinct fighter silhouettes for B-Gear, I-Gear, A-Gear, and M-Gear
 	switch (GearType)
 	{
 	case EGearType::BGear:
-		// Balanced Fighter-Bomber: swept twin wings + strong center fuselage
 		ChassisMesh->SetRelativeScale3D(FVector(0.85f, 0.62f, 2.35f));
 		LeftWingMesh->SetRelativeLocation(FVector(-15.f, -115.f, -6.f));
 		LeftWingMesh->SetRelativeRotation(FRotator(0.f, 22.f, -4.f));
@@ -313,7 +411,6 @@ void AGearPawn::UpdateChassisSilhouette()
 		break;
 
 	case EGearType::IGear:
-		// Needle-nose Interceptor: long razor fuselage + sharp swept delta wings
 		ChassisMesh->SetRelativeScale3D(FVector(0.62f, 0.45f, 2.85f));
 		LeftWingMesh->SetRelativeLocation(FVector(-35.f, -95.f, -8.f));
 		LeftWingMesh->SetRelativeRotation(FRotator(0.f, 38.f, -8.f));
@@ -326,7 +423,6 @@ void AGearPawn::UpdateChassisSilhouette()
 		break;
 
 	case EGearType::AGear:
-		// Heavy Armored Hover Tank / Siege Frame: broad hull + twin cannon sponsons
 		ChassisMesh->SetRelativeScale3D(FVector(1.25f, 0.95f, 1.85f));
 		LeftWingMesh->SetRelativeLocation(FVector(10.f, -105.f, -8.f));
 		LeftWingMesh->SetRelativeRotation(FRotator(0.f, 0.f, 0.f));
@@ -339,7 +435,6 @@ void AGearPawn::UpdateChassisSilhouette()
 		break;
 
 	case EGearType::MGear:
-		// Agile Support Craft: forward-swept wings + wide radar fin
 		ChassisMesh->SetRelativeScale3D(FVector(0.8f, 0.65f, 2.05f));
 		LeftWingMesh->SetRelativeLocation(FVector(10.f, -110.f, 2.f));
 		LeftWingMesh->SetRelativeRotation(FRotator(0.f, -18.f, 6.f));
@@ -370,10 +465,7 @@ void AGearPawn::ApplyFactionLivery()
 	{
 		if (!Comp) return nullptr;
 		UMaterialInstanceDynamic* MID = Comp->CreateDynamicMaterialInstance(0, BaseMat);
-		if (MID)
-		{
-			MID->SetVectorParameterValue(TEXT("Color"), Color);
-		}
+		if (MID) MID->SetVectorParameterValue(TEXT("Color"), Color);
 		return MID;
 	};
 
@@ -391,9 +483,13 @@ void AGearPawn::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
+	if (WarpCooldownRemaining > 0.f)
+	{
+		WarpCooldownRemaining = FMath::Max(0.f, WarpCooldownRemaining - DeltaTime);
+	}
+
 	if (IsLocallyControlled() && !bIsDead && FlightMovement)
 	{
-		// Authentic AceOnline cursor-follow virtual joystick steering
 		float SteerPitch = 0.f;
 		float SteerYaw = 0.f;
 
@@ -417,7 +513,6 @@ void AGearPawn::Tick(float DeltaTime)
 		FlightMovement->SetSiegeMode(bInSiegeMode);
 		FlightMovement->SetFlightInput(SteerPitch, SteerYaw, InputRoll, InputThrottle, bInputBoost);
 
-		// Dynamic FOV feedback during Boost
 		if (FollowCamera)
 		{
 			const float TargetFOV = FlightMovement->IsBoosting() ? BoostFOV : DefaultFOV;
@@ -425,7 +520,7 @@ void AGearPawn::Tick(float DeltaTime)
 		}
 	}
 
-	// Visual engine thruster afterburner glow feedback (works on all clients!)
+	// Engine afterburner visual glow
 	if (FlightMovement && LeftThrusterMID && RightThrusterMID)
 	{
 		const bool bBoostVisual = FlightMovement->IsBoosting();
@@ -449,7 +544,8 @@ void AGearPawn::Tick(float DeltaTime)
 		TimeSinceLastHit += DeltaTime;
 		if (TimeSinceLastHit >= CombatStats.ShieldRegenDelay && CurrentShield < MaxShield)
 		{
-			CurrentShield = FMath::Min(MaxShield, CurrentShield + CombatStats.ShieldRegenPerSec * DeltaTime);
+			const float StarBonus = (ActiveFormation == EAceFormationType::Star) ? 1.35f : 1.0f;
+			CurrentShield = FMath::Min(MaxShield, CurrentShield + CombatStats.ShieldRegenPerSec * StarBonus * DeltaTime);
 		}
 
 		if (CurrentSP < MaxSP)
@@ -503,6 +599,37 @@ bool AGearPawn::IsNearFriendlyLandingPad() const
 	}
 
 	return false;
+}
+
+void AGearPawn::ExecuteWarpTo(const FVector& Destination, const FString& GateLabel)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	WarpCooldownRemaining = 4.5f;
+	SetActorLocation(Destination, false, nullptr, ETeleportType::TeleportPhysics);
+	ClientNotifyCombatEvent(FString::Printf(TEXT("WARP COMPLETE: %s"), *GateLabel), FLinearColor(0.7f, 0.45f, 1.f, 1.f));
+}
+
+void AGearPawn::NotifyLocalMissileWarning()
+{
+	if (IsLocallyControlled())
+	{
+		if (AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetController()))
+		{
+			AcePC->TriggerMissileWarning();
+		}
+	}
+}
+
+void AGearPawn::ClientNotifyHitConfirm_Implementation()
+{
+	if (AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetController()))
+	{
+		AcePC->TriggerHitConfirm();
+	}
 }
 
 void AGearPawn::UpdateSkillBuffs()
@@ -563,14 +690,14 @@ void AGearPawn::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 			EIC->BindAction(BoostAction, ETriggerEvent::Started,   this, &AGearPawn::HandleBoostStarted);
 			EIC->BindAction(BoostAction, ETriggerEvent::Completed, this, &AGearPawn::HandleBoostEnded);
 		}
-		if (RollLeftAction)  EIC->BindAction(RollLeftAction,  ETriggerEvent::Started,   this, &AGearPawn::HandleBarrelRollLeft);
-		if (RollRightAction) EIC->BindAction(RollRightAction, ETriggerEvent::Started,   this, &AGearPawn::HandleBarrelRollRight);
+		if (RollLeftAction)  EIC->BindAction(RollLeftAction,  ETriggerEvent::Started, this, &AGearPawn::HandleBarrelRollLeft);
+		if (RollRightAction) EIC->BindAction(RollRightAction, ETriggerEvent::Started, this, &AGearPawn::HandleBarrelRollRight);
 		if (FireStdAction)
 		{
 			EIC->BindAction(FireStdAction, ETriggerEvent::Started,   this, &AGearPawn::HandleStandardFireStarted);
 			EIC->BindAction(FireStdAction, ETriggerEvent::Completed, this, &AGearPawn::HandleStandardFireEnded);
 		}
-		if (FireAdvAction)   EIC->BindAction(FireAdvAction,   ETriggerEvent::Started,   this, &AGearPawn::HandleAdvancedFire);
+		if (FireAdvAction)   EIC->BindAction(FireAdvAction,   ETriggerEvent::Started, this, &AGearPawn::HandleAdvancedFire);
 
 		if (AcePC)
 		{
@@ -581,11 +708,25 @@ void AGearPawn::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 			if (AcePC->RuntimeSkillF1)            EIC->BindAction(AcePC->RuntimeSkillF1,            ETriggerEvent::Started, this, &AGearPawn::HandleSkillF1);
 			if (AcePC->RuntimeSkillF2)            EIC->BindAction(AcePC->RuntimeSkillF2,            ETriggerEvent::Started, this, &AGearPawn::HandleSkillF2);
 			if (AcePC->RuntimeSkillF3)            EIC->BindAction(AcePC->RuntimeSkillF3,            ETriggerEvent::Started, this, &AGearPawn::HandleSkillF3);
+			if (AcePC->RuntimeToggleTelemetry)    EIC->BindAction(AcePC->RuntimeToggleTelemetry,    ETriggerEvent::Started, this, &AGearPawn::HandleToggleTelemetry);
+			if (AcePC->RuntimeEnchantStandard)    EIC->BindAction(AcePC->RuntimeEnchantStandard,    ETriggerEvent::Started, this, &AGearPawn::HandleEnchantStandard);
+			if (AcePC->RuntimeEnchantAdvanced)    EIC->BindAction(AcePC->RuntimeEnchantAdvanced,    ETriggerEvent::Started, this, &AGearPawn::HandleEnchantAdvanced);
+			if (AcePC->RuntimeEnchantArmor)       EIC->BindAction(AcePC->RuntimeEnchantArmor,       ETriggerEvent::Started, this, &AGearPawn::HandleEnchantArmor);
+			if (AcePC->RuntimeGambleWeapon)       EIC->BindAction(AcePC->RuntimeGambleWeapon,       ETriggerEvent::Started, this, &AGearPawn::HandleGambleWeapon);
+			if (AcePC->RuntimeStressTestWave)     EIC->BindAction(AcePC->RuntimeStressTestWave,     ETriggerEvent::Started, this, &AGearPawn::HandleStressTestWave);
+
 			if (AcePC->RuntimeToggleCamera)       EIC->BindAction(AcePC->RuntimeToggleCamera,       ETriggerEvent::Started, this, &AGearPawn::HandleToggleCamera);
 			if (AcePC->RuntimeSpawnAIWave)        EIC->BindAction(AcePC->RuntimeSpawnAIWave,        ETriggerEvent::Started, this, &AGearPawn::HandleSpawnAIWave);
 			if (AcePC->RuntimeToggleLanding)      EIC->BindAction(AcePC->RuntimeToggleLanding,      ETriggerEvent::Started, this, &AGearPawn::HandleToggleLanding);
 			if (AcePC->RuntimeToggleStats)        EIC->BindAction(AcePC->RuntimeToggleStats,        ETriggerEvent::Started, this, &AGearPawn::HandleToggleStats);
+			if (AcePC->RuntimeToggleHangar)       EIC->BindAction(AcePC->RuntimeToggleHangar,       ETriggerEvent::Started, this, &AGearPawn::HandleToggleHangar);
 			if (AcePC->RuntimeStartMothershipWar) EIC->BindAction(AcePC->RuntimeStartMothershipWar, ETriggerEvent::Started, this, &AGearPawn::HandleStartMothershipWar);
+			if (AcePC->RuntimeCycleFormation)     EIC->BindAction(AcePC->RuntimeCycleFormation,     ETriggerEvent::Started, this, &AGearPawn::HandleCycleFormation);
+			if (AcePC->RuntimeBuySupplyBundle)    EIC->BindAction(AcePC->RuntimeBuySupplyBundle,    ETriggerEvent::Started, this, &AGearPawn::HandleBuySupplyBundle);
+
+			if (AcePC->RuntimeUseShieldKit)       EIC->BindAction(AcePC->RuntimeUseShieldKit,       ETriggerEvent::Started, this, &AGearPawn::HandleUseShieldKit);
+			if (AcePC->RuntimeUseEnergyKit)       EIC->BindAction(AcePC->RuntimeUseEnergyKit,       ETriggerEvent::Started, this, &AGearPawn::HandleUseEnergyKit);
+			if (AcePC->RuntimeUseSPKit)           EIC->BindAction(AcePC->RuntimeUseSPKit,           ETriggerEvent::Started, this, &AGearPawn::HandleUseSPKit);
 
 			if (AcePC->RuntimeStatAttack)         EIC->BindAction(AcePC->RuntimeStatAttack,         ETriggerEvent::Started, this, &AGearPawn::HandleAllocAttack);
 			if (AcePC->RuntimeStatDefense)        EIC->BindAction(AcePC->RuntimeStatDefense,        ETriggerEvent::Started, this, &AGearPawn::HandleAllocDefense);
@@ -616,7 +757,6 @@ void AGearPawn::AwardCombatRewards(int32 XPAmount, int32 SPIAmount, bool bCountA
 		FLinearColor(1.f, 0.88f, 0.25f, 1.f)
 	);
 
-	// AceOnline Level-Up loop (+3 Stat Points per level + full vital restore)
 	bool bLeveledUp = false;
 	while (Progression.CurrentXP >= Progression.XPToNextLevel)
 	{
@@ -629,7 +769,7 @@ void AGearPawn::AwardCombatRewards(int32 XPAmount, int32 SPIAmount, bool bCountA
 
 	if (bLeveledUp)
 	{
-		CurrentEnergy = CombatStats.MaxEnergy;
+		CurrentEnergy = GetEffectiveMaxEnergy();
 		CurrentShield = GetEffectiveMaxShield();
 		CurrentSP = GetEffectiveMaxSP();
 
@@ -638,6 +778,8 @@ void AGearPawn::AwardCombatRewards(int32 XPAmount, int32 SPIAmount, bool bCountA
 			FLinearColor(0.3f, 1.f, 0.45f, 1.f)
 		);
 	}
+
+	SavePilotProfile();
 }
 
 void AGearPawn::ReceiveSupportRepair(float ShieldAmount, float EnergyAmount)
@@ -648,7 +790,7 @@ void AGearPawn::ReceiveSupportRepair(float ShieldAmount, float EnergyAmount)
 	}
 
 	CurrentShield = FMath::Min(GetEffectiveMaxShield(), CurrentShield + ShieldAmount);
-	CurrentEnergy = FMath::Min(CombatStats.MaxEnergy, CurrentEnergy + EnergyAmount);
+	CurrentEnergy = FMath::Min(GetEffectiveMaxEnergy(), CurrentEnergy + EnergyAmount);
 }
 
 void AGearPawn::ReceiveBaseDockRepair(float ShieldAmount, float EnergyAmount, float SPAmount, float BoostAmount)
@@ -659,9 +801,9 @@ void AGearPawn::ReceiveBaseDockRepair(float ShieldAmount, float EnergyAmount, fl
 	}
 
 	CurrentShield = FMath::Min(GetEffectiveMaxShield(), CurrentShield + ShieldAmount);
-	CurrentEnergy = FMath::Min(CombatStats.MaxEnergy, CurrentEnergy + EnergyAmount);
+	CurrentEnergy = FMath::Min(GetEffectiveMaxEnergy(), CurrentEnergy + EnergyAmount);
 	CurrentSP = FMath::Min(GetEffectiveMaxSP(), CurrentSP + SPAmount);
-	if (FlightMovement)
+	if (FlightMovement && BoostAmount > 0.f)
 	{
 		FlightMovement->RefillBoost(BoostAmount);
 	}
@@ -680,6 +822,7 @@ void AGearPawn::ServerSelectGearType_Implementation(EGearType NewType)
 	if (!bIsDead)
 	{
 		ApplyGearPreset(NewType, true);
+		SavePilotProfile();
 		ClientNotifyCombatEvent(
 			FString::Printf(TEXT("Switched to %s"), *AceGearPresets::GetGearShortName(NewType)),
 			FLinearColor(0.4f, 0.9f, 1.f, 1.f)
@@ -708,10 +851,65 @@ void AGearPawn::ServerAllocateStat_Implementation(EAceStatType StatType)
 	}
 
 	ApplyProgressionBonuses();
+	SavePilotProfile();
 	ClientNotifyCombatEvent(
 		FString::Printf(TEXT("+1 %s allocated (%d pts left)"), *StatLabel, Progression.UnspentStatPoints),
 		FLinearColor(0.55f, 1.f, 0.65f, 1.f)
 	);
+}
+
+void AGearPawn::ServerCycleFormation_Implementation()
+{
+	const uint8 NextVal = (static_cast<uint8>(ActiveFormation) + 1) % 5;
+	ActiveFormation = static_cast<EAceFormationType>(NextVal);
+	ApplyFormationBonuses();
+
+	// Share Formation Pattern with nearby friendly Gears within 180m!
+	if (UWorld* World = GetWorld())
+	{
+		const float ShareRadiusSq = FMath::Square(18000.f);
+		for (TActorIterator<AGearPawn> It(World); It; ++It)
+		{
+			AGearPawn* Ally = *It;
+			if (IsValid(Ally) && Ally != this && !Ally->IsDead() && Ally->GetFaction() == Faction)
+			{
+				if (FVector::DistSquared(GetActorLocation(), Ally->GetActorLocation()) <= ShareRadiusSq)
+				{
+					Ally->ActiveFormation = ActiveFormation;
+					Ally->ApplyFormationBonuses();
+				}
+			}
+		}
+	}
+
+	ClientNotifyCombatEvent(
+		FString::Printf(TEXT("FORMATION: %s"), *AceEquipmentHelpers::GetFormationName(ActiveFormation)),
+		FLinearColor(0.45f, 0.9f, 1.f, 1.f)
+	);
+}
+
+void AGearPawn::ServerEnchantSlot_Implementation(int32 SlotIndex)
+{
+	if (EquipmentComponent) EquipmentComponent->TryEnchantSlot(SlotIndex);
+}
+
+void AGearPawn::ServerGambleWeapon_Implementation()
+{
+	if (EquipmentComponent)
+	{
+		EquipmentComponent->TryGambleWeapon(bGambleToggleAdvanced);
+		bGambleToggleAdvanced = !bGambleToggleAdvanced;
+	}
+}
+
+void AGearPawn::ServerBuySupplyBundle_Implementation()
+{
+	if (EquipmentComponent) EquipmentComponent->TryBuySupplyBundle();
+}
+
+void AGearPawn::ServerUseRepairKit_Implementation(int32 KitType)
+{
+	if (EquipmentComponent) EquipmentComponent->TryUseRepairKit(KitType);
 }
 
 void AGearPawn::ServerToggleLanding_Implementation()
@@ -723,7 +921,6 @@ void AGearPawn::ServerToggleLanding_Implementation()
 
 	if (bIsLanded)
 	{
-		// Take off back into combat
 		bIsLanded = false;
 		if (FlightMovement) FlightMovement->SetLanded(false);
 		ClientNotifyCombatEvent(TEXT("TAKEOFF — Weapons & Thrusters Online!"), FLinearColor(0.35f, 0.9f, 1.f, 1.f));
@@ -838,6 +1035,14 @@ void AGearPawn::ServerRequestSpawnAIWave_Implementation()
 	}
 }
 
+void AGearPawn::ServerRequestStressTestWave_Implementation()
+{
+	if (AAceGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AAceGameMode>() : nullptr)
+	{
+		GM->SpawnAISquadron(GetActorLocation(), 10); // +20 AI Gears for 100+ stress test!
+	}
+}
+
 void AGearPawn::ServerRequestMothershipWar_Implementation()
 {
 	if (AAceGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AAceGameMode>() : nullptr)
@@ -853,7 +1058,6 @@ float AGearPawn::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent,
 		return 0.f;
 	}
 
-	// Ignore friendly fire from same-faction Gears
 	if (AGearPawn* AttackerGear = Cast<AGearPawn>(DamageCauser))
 	{
 		if (AttackerGear->GetFaction() != EFactionType::Neutral && AttackerGear->GetFaction() == Faction)
@@ -862,21 +1066,23 @@ float AGearPawn::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent,
 		}
 	}
 
-	// Iconic AceOnline Agility Evasion Roll!
-	const float EvadeChance = Progression.GetEvasionChance();
+	// Iconic AceOnline Agility + Star Formation Evasion Roll
+	const float StarEvadeBonus = (ActiveFormation == EAceFormationType::Star) ? 0.10f : 0.f;
+	const float EvadeChance = FMath::Clamp(Progression.GetEvasionChance() + StarEvadeBonus, 0.f, 0.55f);
 	if (FMath::FRand() < EvadeChance)
 	{
 		ClientNotifyCombatEvent(TEXT("EVADE!"), FLinearColor(0.35f, 0.95f, 1.f, 1.f));
 		return 0.f;
 	}
 
-	// Defense stat mitigation
-	const float MitigatedDamage = DamageAmount * (1.0f - Progression.GetDefenseMitigation());
+	// Defense stat + Diamond Formation mitigation
+	const float DiamondDefBonus = (ActiveFormation == EAceFormationType::Diamond) ? 0.18f : 0.f;
+	const float TotalMitigation = FMath::Clamp(Progression.GetDefenseMitigation() + DiamondDefBonus, 0.f, 0.72f);
+	const float MitigatedDamage = DamageAmount * (1.0f - TotalMitigation);
 
 	TimeSinceLastHit = 0.f;
 	float RemainingDamage = MitigatedDamage;
 
-	// Shield absorbs damage first (AceOnline combat model)
 	if (CurrentShield > 0.f)
 	{
 		const float ShieldAbsorbed = FMath::Min(CurrentShield, RemainingDamage);
@@ -907,6 +1113,14 @@ void AGearPawn::OnRep_IsDead()
 {
 	if (bIsDead)
 	{
+		if (UWorld* World = GetWorld())
+		{
+			if (UExplosionPoolSubsystem* ExpPool = World->GetSubsystem<UExplosionPoolSubsystem>())
+			{
+				ExpPool->SpawnExplosion(GetActorLocation(), 7.5f, 0.75f, FLinearColor(3.0f, 0.65f, 0.12f, 1.f));
+			}
+		}
+
 		SetActorHiddenInGame(true);
 		SetActorEnableCollision(false);
 		if (WeaponComponent)
@@ -942,15 +1156,33 @@ void AGearPawn::HandleSkillF1() { ServerUseSkill(1); }
 void AGearPawn::HandleSkillF2() { ServerUseSkill(2); }
 void AGearPawn::HandleSkillF3() { ServerUseSkill(3); }
 void AGearPawn::HandleSpawnAIWave() { ServerRequestSpawnAIWave(); }
+void AGearPawn::HandleStressTestWave() { ServerRequestStressTestWave(); }
 void AGearPawn::HandleToggleLanding() { ServerToggleLanding(); }
 void AGearPawn::HandleStartMothershipWar() { ServerRequestMothershipWar(); }
+void AGearPawn::HandleCycleFormation() { ServerCycleFormation(); }
+
+void AGearPawn::HandleEnchantStandard() { ServerEnchantSlot(0); }
+void AGearPawn::HandleEnchantAdvanced() { ServerEnchantSlot(1); }
+void AGearPawn::HandleEnchantArmor()    { ServerEnchantSlot(2); }
+void AGearPawn::HandleGambleWeapon()    { ServerGambleWeapon(); }
+void AGearPawn::HandleBuySupplyBundle() { ServerBuySupplyBundle(); }
+void AGearPawn::HandleUseShieldKit()    { ServerUseRepairKit(0); }
+void AGearPawn::HandleUseEnergyKit()    { ServerUseRepairKit(1); }
+void AGearPawn::HandleUseSPKit()        { ServerUseRepairKit(2); }
 
 void AGearPawn::HandleToggleStats()
 {
-	if (AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetController()))
-	{
-		AcePC->ToggleStatPanel();
-	}
+	if (AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetController())) AcePC->ToggleStatPanel();
+}
+
+void AGearPawn::HandleToggleHangar()
+{
+	if (AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetController())) AcePC->ToggleHangarPanel();
+}
+
+void AGearPawn::HandleToggleTelemetry()
+{
+	if (AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetController())) AcePC->ToggleTelemetryPanel();
 }
 
 void AGearPawn::HandleAllocAttack()  { ServerAllocateStat(EAceStatType::Attack);  }
