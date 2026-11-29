@@ -1,4 +1,5 @@
 #include "Combat/GearProjectile.h"
+#include "Movement/GearFlightMovementComponent.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "NiagaraComponent.h"
@@ -104,10 +105,22 @@ void AGearProjectile::Tick(float DeltaTime)
 	// Homing guidance for Advanced Weapons (Lock-On Missiles)
 	if (Kind == EProjectileKind::HomingMissile && HomingTarget.IsValid())
 	{
-		const FVector ToTarget = (HomingTarget->GetActorLocation() - GetActorLocation()).GetSafeNormal();
-		const FRotator DesiredRot = ToTarget.Rotation();
-		const FRotator NewRot = FMath::RInterpConstantTo(GetActorRotation(), DesiredRot, DeltaTime, HomingTurnRate);
-		SetActorRotation(NewRot);
+		// Authentic AceOnline mechanic: evasive Barrel Roll shakes off incoming homing missiles
+		if (UGearFlightMovementComponent* TargetMove = HomingTarget->FindComponentByClass<UGearFlightMovementComponent>())
+		{
+			if (TargetMove->IsRolling())
+			{
+				HomingTarget.Reset();
+			}
+		}
+
+		if (HomingTarget.IsValid())
+		{
+			const FVector ToTarget = (HomingTarget->GetActorLocation() - GetActorLocation()).GetSafeNormal();
+			const FRotator DesiredRot = ToTarget.Rotation();
+			const FRotator NewRot = FMath::RInterpConstantTo(GetActorRotation(), DesiredRot, DeltaTime, HomingTurnRate);
+			SetActorRotation(NewRot);
+		}
 	}
 
 	const FVector DeltaMove = GetActorForwardVector() * Speed * DeltaTime;

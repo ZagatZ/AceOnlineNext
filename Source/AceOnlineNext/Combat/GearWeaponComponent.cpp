@@ -10,6 +10,19 @@ UGearWeaponComponent::UGearWeaponComponent()
 	SetIsReplicatedByDefault(true);
 }
 
+void UGearWeaponComponent::ApplyCombatStats(const FGearCombatStats& Stats)
+{
+	MissileSalvoCount = FMath::Max(1, Stats.MissileSalvoCount);
+	BaseStandardDamageMult = FMath::Max(0.1f, Stats.StandardDamageMultiplier);
+	BaseMissileDamageMult = FMath::Max(0.1f, Stats.MissileDamageMultiplier);
+}
+
+void UGearWeaponComponent::SetSkillBuffs(float InFireRateMultiplier, float InDamageMultiplier)
+{
+	SkillFireRateMult = FMath::Clamp(InFireRateMultiplier, 0.25f, 3.0f);
+	SkillDamageMult = FMath::Clamp(InDamageMultiplier, 0.25f, 3.0f);
+}
+
 void UGearWeaponComponent::SetStandardFireActive(bool bActive)
 {
 	bStandardFireActive = bActive;
@@ -22,8 +35,13 @@ void UGearWeaponComponent::FireAdvancedWeapon()
 		return;
 	}
 
-	ExecuteFire(EProjectileKind::HomingMissile);
-	AdvancedCooldownRemaining = AdvancedCooldown;
+	ExecuteFire(EProjectileKind::HomingMissile, MissileSalvoCount, BaseMissileDamageMult * SkillDamageMult);
+	AdvancedCooldownRemaining = AdvancedCooldown / SkillFireRateMult;
+}
+
+void UGearWeaponComponent::FireAirBombingSalvo()
+{
+	ExecuteFire(EProjectileKind::HomingMissile, 6, BaseMissileDamageMult * 1.35f);
 }
 
 void UGearWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -40,24 +58,51 @@ void UGearWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		AdvancedCooldownRemaining = FMath::Max(0.f, AdvancedCooldownRemaining - DeltaTime);
 	}
 
+	// Standard Weapon cooling & overheat recovery
+	if (!bStandardFireActive || bOverheated)
+	{
+		const float EffectiveCool = bOverheated ? (CoolRatePerSec * 1.15f) : CoolRatePerSec;
+		StandardHeat = FMath::Max(0.f, StandardHeat - EffectiveCool * DeltaTime);
+		if (bOverheated && StandardHeat <= 20.f)
+		{
+			bOverheated = false;
+		}
+	}
+
 	APawn* OwnerPawn = Cast<APawn>(GetOwner());
-	if (!OwnerPawn || !OwnerPawn->IsLocallyControlled())
+	if (!OwnerPawn)
 	{
 		return;
 	}
 
-	// Scan for lock-on targets at ~10 Hz to avoid per-frame iteration overhead
-	LockScanTimer -= DeltaTime;
-	if (LockScanTimer <= 0.f)
+	const bool bCanControlFire = OwnerPawn->IsLocallyControlled() || (OwnerPawn->HasAuthority() && !OwnerPawn->IsPlayerControlled());
+	if (!bCanControlFire)
 	{
-		UpdateTargetLock(DeltaTime);
-		LockScanTimer = 0.1f;
+		return;
 	}
 
-	if (bStandardFireActive && StandardCooldownRemaining <= 0.f)
+	// Scan for lock-on targets at 10 Hz for player-controlled Gears
+	if (OwnerPawn->IsLocallyControlled())
 	{
-		ExecuteFire(EProjectileKind::StandardBullet);
-		StandardCooldownRemaining = StandardFireInterval;
+		LockScanTimer -= DeltaTime;
+		if (LockScanTimer <= 0.f)
+		{
+			UpdateTargetLock(DeltaTime);
+			LockScanTimer = 0.1f;
+		}
+	}
+
+	if (bStandardFireActive && !bOverheated && StandardCooldownRemaining <= 0.f)
+	{
+		ExecuteFire(EProjectileKind::StandardBullet, 1, BaseStandardDamageMult * SkillDamageMult);
+		StandardCooldownRemaining = StandardFireInterval / SkillFireRateMult;
+
+		StandardHeat += HeatPerShot;
+		if (StandardHeat >= 100.f)
+		{
+			StandardHeat = 100.f;
+			bOverheated = true;
+		}
 	}
 }
 
@@ -110,7 +155,7 @@ void UGearWeaponComponent::UpdateTargetLock(float DeltaTime)
 	LockedTarget = BestTarget;
 }
 
-void UGearWeaponComponent::ExecuteFire(EProjectileKind Kind)
+void UGearWeaponComponent::ExecuteFire(EProjectileKind Kind, int32 SalvoCount, float ExtraDamageMult)
 {
 	AActor* OwnerActor = GetOwner();
 	if (!OwnerActor)
@@ -118,28 +163,40 @@ void UGearWeaponComponent::ExecuteFire(EProjectileKind Kind)
 		return;
 	}
 
-	const FVector MuzzleLoc = OwnerActor->GetActorLocation() + OwnerActor->GetActorForwardVector() * 180.f;
+	const FVector MuzzleLoc = OwnerActor->GetActorLocation() + OwnerActor->GetActorForwardVector() * 190.f;
 	const FRotator MuzzleRot = OwnerActor->GetActorRotation();
 	AActor* Target = (Kind == EProjectileKind::HomingMissile) ? LockedTarget.Get() : nullptr;
 
-	ServerFireWeapon(Kind, MuzzleLoc, MuzzleRot, Target);
+	if (OwnerActor->HasAuthority())
+	{
+		MulticastSpawnProjectile(Kind, MuzzleLoc, MuzzleRot, Target, SalvoCount, ExtraDamageMult);
+	}
+	else
+	{
+		ServerFireWeapon(Kind, MuzzleLoc, MuzzleRot, Target, SalvoCount, ExtraDamageMult);
+	}
 }
 
 void UGearWeaponComponent::ServerFireWeapon_Implementation(
 	EProjectileKind Kind,
 	FVector_NetQuantize SpawnLocation,
 	FRotator SpawnRotation,
-	AActor* TargetActor)
+	AActor* TargetActor,
+	int32 SalvoCount,
+	float DamageMultiplier)
 {
-	// Authoritative rate-limit check could be enforced here per weapon slot
-	MulticastSpawnProjectile(Kind, SpawnLocation, SpawnRotation, TargetActor);
+	const int32 ClampedSalvo = FMath::Clamp(SalvoCount, 1, 6);
+	const float ClampedMult = FMath::Clamp(DamageMultiplier, 0.25f, 3.0f);
+	MulticastSpawnProjectile(Kind, SpawnLocation, SpawnRotation, TargetActor, ClampedSalvo, ClampedMult);
 }
 
 void UGearWeaponComponent::MulticastSpawnProjectile_Implementation(
 	EProjectileKind Kind,
 	FVector_NetQuantize SpawnLocation,
 	FRotator SpawnRotation,
-	AActor* TargetActor)
+	AActor* TargetActor,
+	int32 SalvoCount,
+	float DamageMultiplier)
 {
 	UWorld* World = GetWorld();
 	if (!World)
@@ -147,17 +204,38 @@ void UGearWeaponComponent::MulticastSpawnProjectile_Implementation(
 		return;
 	}
 
-	if (UProjectilePoolSubsystem* Pool = World->GetSubsystem<UProjectilePoolSubsystem>())
+	UProjectilePoolSubsystem* Pool = World->GetSubsystem<UProjectilePoolSubsystem>();
+	if (!Pool)
 	{
-		const bool bIsMissile = (Kind == EProjectileKind::HomingMissile);
+		return;
+	}
+
+	const bool bIsMissile = (Kind == EProjectileKind::HomingMissile);
+	const FVector RightVec = SpawnRotation.RotateVector(FVector::RightVector);
+	const FVector UpVec = SpawnRotation.RotateVector(FVector::UpVector);
+
+	for (int32 i = 0; i < SalvoCount; ++i)
+	{
+		// Spread wingtip launch positions symmetrically for multi-missile salvos
+		const float CenteredIndex = static_cast<float>(i) - (static_cast<float>(SalvoCount - 1) * 0.5f);
+		const FVector WingOffset = bIsMissile
+			? (RightVec * (CenteredIndex * 75.f) - UpVec * 25.f)
+			: FVector::ZeroVector;
+
+		FRotator LaunchRot = SpawnRotation;
+		if (bIsMissile && SalvoCount > 1)
+		{
+			LaunchRot.Yaw += CenteredIndex * 3.5f;
+		}
+
 		Pool->SpawnPooledProjectile(
 			GetOwner(),
-			SpawnLocation,
-			SpawnRotation,
+			FVector(SpawnLocation) + WingOffset,
+			LaunchRot,
 			Kind,
 			bIsMissile ? MissileSpeed : StandardProjectileSpeed,
-			bIsMissile ? MissileDamage : StandardDamage,
-			bIsMissile ? 4.5f : 1.8f,
+			(bIsMissile ? MissileDamage : StandardDamage) * DamageMultiplier,
+			bIsMissile ? 4.8f : 1.7f,
 			TargetActor,
 			MissileTurnRate
 		);

@@ -72,6 +72,7 @@ void UGearFlightMovementComponent::TickComponent(float DeltaTime, ELevelTick Tic
 		InputFrame.bBoost = bPendingBoost;
 		InputFrame.bBarrelRollLeft = bPendingRollLeft;
 		InputFrame.bBarrelRollRight = bPendingRollRight;
+		InputFrame.bSiegeMode = bPendingSiegeMode;
 		InputFrame.DeltaTime = FMath::Clamp(DeltaTime, 0.001f, 0.1f);
 		InputFrame.SequenceNumber = NextSequenceNumber++;
 
@@ -91,9 +92,9 @@ void UGearFlightMovementComponent::TickComponent(float DeltaTime, ELevelTick Tic
 		// Send unreliable input packet to server
 		ServerSendFlightInput(InputFrame);
 	}
-	else if (LocalRole == ROLE_Authority && PawnOwner->IsLocallyControlled())
+	else if (LocalRole == ROLE_Authority && (PawnOwner->IsLocallyControlled() || !PawnOwner->IsPlayerControlled()))
 	{
-		// Listen-server host or standalone PIE
+		// Listen-server host, standalone PIE, OR server-side AI Gear
 		FGearFlightInput InputFrame;
 		InputFrame.Pitch = PendingPitch;
 		InputFrame.Yaw = PendingYaw;
@@ -102,6 +103,7 @@ void UGearFlightMovementComponent::TickComponent(float DeltaTime, ELevelTick Tic
 		InputFrame.bBoost = bPendingBoost;
 		InputFrame.bBarrelRollLeft = bPendingRollLeft;
 		InputFrame.bBarrelRollRight = bPendingRollRight;
+		InputFrame.bSiegeMode = bPendingSiegeMode;
 		InputFrame.DeltaTime = FMath::Clamp(DeltaTime, 0.001f, 0.1f);
 		InputFrame.SequenceNumber = NextSequenceNumber++;
 
@@ -115,6 +117,7 @@ void UGearFlightMovementComponent::TickComponent(float DeltaTime, ELevelTick Tic
 		ServerFlightState.Rotation = UpdatedComponent->GetComponentRotation();
 		ServerFlightState.bIsBoosting = bIsBoosting;
 		ServerFlightState.bIsRolling = bIsRolling;
+		ServerFlightState.bInSiegeMode = bInSiegeMode;
 		ServerFlightState.SequenceNumber = InputFrame.SequenceNumber;
 	}
 	else if (LocalRole == ROLE_SimulatedProxy)
@@ -145,12 +148,14 @@ void UGearFlightMovementComponent::ServerSendFlightInput_Implementation(const FG
 	ServerFlightState.Rotation = UpdatedComponent->GetComponentRotation();
 	ServerFlightState.bIsBoosting = bIsBoosting;
 	ServerFlightState.bIsRolling = bIsRolling;
+	ServerFlightState.bInSiegeMode = bInSiegeMode;
 	ServerFlightState.SequenceNumber = Sanitized.SequenceNumber;
 }
 
 void UGearFlightMovementComponent::SimulateStep(const FGearFlightInput& Input)
 {
 	const float Dt = Input.DeltaTime;
+	bInSiegeMode = Input.bSiegeMode && FlightParams.bCanHover;
 
 	// Cooldowns & evasive barrel roll handling
 	if (RollCooldownRemaining > 0.f)
@@ -158,7 +163,7 @@ void UGearFlightMovementComponent::SimulateStep(const FGearFlightInput& Input)
 		RollCooldownRemaining = FMath::Max(0.f, RollCooldownRemaining - Dt);
 	}
 
-	if (!bIsRolling && RollCooldownRemaining <= 0.f)
+	if (!bInSiegeMode && !bIsRolling && RollCooldownRemaining <= 0.f)
 	{
 		if (Input.bBarrelRollLeft)
 		{
@@ -187,7 +192,7 @@ void UGearFlightMovementComponent::SimulateStep(const FGearFlightInput& Input)
 	}
 
 	// Boost energy management
-	bIsBoosting = Input.bBoost && BoostEnergy > 1.f;
+	bIsBoosting = !bInSiegeMode && Input.bBoost && BoostEnergy > 1.f;
 	if (bIsBoosting)
 	{
 		BoostEnergy = FMath::Max(0.f, BoostEnergy - FlightParams.BoostDrainRate * Dt);
@@ -197,17 +202,28 @@ void UGearFlightMovementComponent::SimulateStep(const FGearFlightInput& Input)
 		BoostEnergy = FMath::Min(MaxBoostEnergy, BoostEnergy + FlightParams.BoostRegenRate * Dt);
 	}
 
-	// Angular rotation (local-space arcade flight)
-	const float PitchDelta = Input.Pitch * FlightParams.PitchRate * Dt;
-	const float YawDelta = Input.Yaw * FlightParams.YawRate * Dt;
-	const float RollDelta = (bIsRolling ? (ActiveRollDirection * 720.f) : (Input.Roll * FlightParams.RollRate)) * Dt;
+	// Angular rotation (local-space arcade flight; Siege Mode acts like an anchored turret)
+	const float TurnBoost = bInSiegeMode ? 1.35f : 1.0f;
+	const float PitchDelta = Input.Pitch * FlightParams.PitchRate * TurnBoost * Dt;
+	const float YawDelta = Input.Yaw * FlightParams.YawRate * TurnBoost * Dt;
+	const float RollDelta = bInSiegeMode ? 0.f : ((bIsRolling ? (ActiveRollDirection * 720.f) : (Input.Roll * FlightParams.RollRate)) * Dt);
 
 	const FQuat CurrentQuat = UpdatedComponent->GetComponentQuat();
 	const FQuat DeltaQuat = FQuat(FRotator(PitchDelta, YawDelta, RollDelta));
 	const FQuat NewQuat = (CurrentQuat * DeltaQuat).GetNormalized();
 
+	if (bInSiegeMode)
+	{
+		// A-Gear Siege Mode: anchored in mid-air / ground with zero translational drift
+		CurrentSpeed = FMath::FInterpConstantTo(CurrentSpeed, 0.f, Dt, FlightParams.Deceleration * 2.5f);
+		Velocity = FVector::ZeroVector;
+		FHitResult Hit;
+		SafeMoveUpdatedComponent(FVector::ZeroVector, NewQuat, true, Hit);
+		return;
+	}
+
 	// Linear speed & throttle
-	const float MinAllowedSpeed = FlightParams.bCanReverseFlight ? -FlightParams.MinSpeed : FlightParams.MinSpeed;
+	const float MinAllowedSpeed = FlightParams.bCanReverseFlight ? -FlightParams.MinSpeed : (FlightParams.bCanHover ? 0.f : FlightParams.MinSpeed);
 	const float MaxAllowedSpeed = bIsBoosting ? FlightParams.BoostSpeed : FlightParams.MaxNormalSpeed;
 
 	if (bIsBoosting)
@@ -282,6 +298,7 @@ void UGearFlightMovementComponent::OnRep_ServerFlightState()
 	{
 		bIsBoosting = ServerFlightState.bIsBoosting;
 		bIsRolling = ServerFlightState.bIsRolling;
+		bInSiegeMode = ServerFlightState.bInSiegeMode;
 		Velocity = ServerFlightState.Velocity;
 	}
 }

@@ -12,6 +12,7 @@
 #include "EnhancedInputSubsystems.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/LocalPlayer.h"
+#include "EngineUtils.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Net/UnrealNetwork.h"
 
@@ -24,7 +25,7 @@ AGearPawn::AGearPawn()
 	SetReplicateMovement(false); // Handled via quantized FReplicatedFlightState in UGearFlightMovementComponent
 	NetUpdateFrequency = 30.f;
 	MinNetUpdateFrequency = 4.f;
-	NetCullDistanceSquared = FMath::Square(45000.f); // 450m relevancy radius (matches radar scale)
+	NetCullDistanceSquared = FMath::Square(50000.f); // 500m relevancy radius
 
 	RootCollision = CreateDefaultSubobject<UBoxComponent>(TEXT("RootCollision"));
 	RootCollision->InitBoxExtent(FVector(120.f, 110.f, 45.f));
@@ -35,7 +36,7 @@ AGearPawn::AGearPawn()
 	ChassisMesh->SetupAttachment(RootComponent);
 	ChassisMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
-	// Default placeholder mesh so the Gear is immediately visible in playtests without custom assets
+	// Default placeholder fighter mesh so Gears are immediately visible without custom assets
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> DefaultConeMesh(TEXT("/Engine/BasicShapes/Cone.Cone"));
 	if (DefaultConeMesh.Succeeded())
 	{
@@ -72,7 +73,10 @@ void AGearPawn::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetim
 	DOREPLIFETIME(AGearPawn, GearType);
 	DOREPLIFETIME(AGearPawn, CurrentEnergy);
 	DOREPLIFETIME(AGearPawn, CurrentShield);
+	DOREPLIFETIME(AGearPawn, CurrentSP);
 	DOREPLIFETIME(AGearPawn, bIsDead);
+	DOREPLIFETIME(AGearPawn, bInSiegeMode);
+	DOREPLIFETIME(AGearPawn, bFrenzyActive);
 }
 
 void AGearPawn::BeginPlay()
@@ -103,6 +107,10 @@ void AGearPawn::ApplyGearConfig()
 		{
 			FlightMovement->ApplyFlightParams(GearConfig->FlightParams, CombatStats.MaxBoostEnergy);
 		}
+		if (WeaponComponent)
+		{
+			WeaponComponent->ApplyCombatStats(CombatStats);
+		}
 
 		if (UStaticMesh* LoadedMesh = GearConfig->ChassisMesh.LoadSynchronous())
 		{
@@ -110,12 +118,91 @@ void AGearPawn::ApplyGearConfig()
 			ChassisMesh->SetRelativeRotation(FRotator::ZeroRotator);
 			ChassisMesh->SetRelativeScale3D(FVector::OneVector);
 		}
+
+		if (HasAuthority())
+		{
+			CurrentEnergy = CombatStats.MaxEnergy;
+			CurrentShield = CombatStats.MaxShield;
+			CurrentSP = CombatStats.MaxSP;
+		}
+	}
+	else
+	{
+		ApplyGearPreset(GearType, true);
+	}
+}
+
+void AGearPawn::ApplyGearPreset(EGearType NewType, bool bResetVitals)
+{
+	GearType = NewType;
+	bInSiegeMode = false;
+	bFrenzyActive = false;
+	FrenzyTimeRemaining = 0.f;
+
+	FGearFlightParams PresetFlight;
+	AceGearPresets::GetPreset(NewType, PresetFlight, CombatStats);
+
+	if (FlightMovement)
+	{
+		FlightMovement->SetSiegeMode(false);
+		FlightMovement->ApplyFlightParams(PresetFlight, CombatStats.MaxBoostEnergy);
 	}
 
-	if (HasAuthority())
+	if (WeaponComponent)
+	{
+		WeaponComponent->ApplyCombatStats(CombatStats);
+		WeaponComponent->SetSkillBuffs(1.f, 1.f);
+	}
+
+	UpdateChassisSilhouette();
+
+	if (HasAuthority() && bResetVitals)
 	{
 		CurrentEnergy = CombatStats.MaxEnergy;
 		CurrentShield = CombatStats.MaxShield;
+		CurrentSP = CombatStats.MaxSP;
+	}
+}
+
+void AGearPawn::OnRep_GearType()
+{
+	FGearFlightParams PresetFlight;
+	AceGearPresets::GetPreset(GearType, PresetFlight, CombatStats);
+
+	if (FlightMovement)
+	{
+		FlightMovement->ApplyFlightParams(PresetFlight, CombatStats.MaxBoostEnergy);
+	}
+	if (WeaponComponent)
+	{
+		WeaponComponent->ApplyCombatStats(CombatStats);
+	}
+
+	UpdateChassisSilhouette();
+}
+
+void AGearPawn::UpdateChassisSilhouette()
+{
+	if (!ChassisMesh || GearConfig)
+	{
+		return;
+	}
+
+	// Distinct placeholder silhouettes per AceOnline Gear class until custom 3D meshes are imported
+	switch (GearType)
+	{
+	case EGearType::BGear:
+		ChassisMesh->SetRelativeScale3D(FVector(1.5f, 0.85f, 2.2f)); // Wide Bomber
+		break;
+	case EGearType::IGear:
+		ChassisMesh->SetRelativeScale3D(FVector(1.0f, 0.55f, 2.6f)); // Sleek Interceptor
+		break;
+	case EGearType::AGear:
+		ChassisMesh->SetRelativeScale3D(FVector(1.9f, 1.35f, 1.7f)); // Heavy Armored Tank
+		break;
+	case EGearType::MGear:
+		ChassisMesh->SetRelativeScale3D(FVector(1.3f, 0.95f, 1.9f)); // Agile Support
+		break;
 	}
 }
 
@@ -125,7 +212,28 @@ void AGearPawn::Tick(float DeltaTime)
 
 	if (IsLocallyControlled() && !bIsDead && FlightMovement)
 	{
-		FlightMovement->SetFlightInput(InputPitch, InputYaw, InputRoll, InputThrottle, bInputBoost);
+		// Authentic AceOnline cursor-follow virtual joystick steering
+		float SteerPitch = 0.f;
+		float SteerYaw = 0.f;
+
+		if (AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetController()))
+		{
+			const FVector2D Cursor = AcePC->GetVirtualCursor();
+			const float Deadzone = 0.08f;
+			const float Mag = Cursor.Size();
+
+			if (Mag > Deadzone)
+			{
+				const float EffectiveMag = FMath::Clamp((Mag - Deadzone) / (1.f - Deadzone), 0.f, 1.f);
+				const float CurvedMag = FMath::Pow(EffectiveMag, 1.35f);
+				const FVector2D Dir = Cursor / Mag;
+				SteerYaw = Dir.X * CurvedMag;
+				SteerPitch = Dir.Y * CurvedMag;
+			}
+		}
+
+		FlightMovement->SetSiegeMode(bInSiegeMode);
+		FlightMovement->SetFlightInput(SteerPitch, SteerYaw, InputRoll, InputThrottle, bInputBoost);
 
 		// Dynamic FOV feedback during Boost
 		if (FollowCamera)
@@ -135,7 +243,7 @@ void AGearPawn::Tick(float DeltaTime)
 		}
 	}
 
-	// Authoritative Shield regeneration out of combat
+	// Authoritative Shield, SP regeneration & skill timers
 	if (HasAuthority() && !bIsDead)
 	{
 		TimeSinceLastHit += DeltaTime;
@@ -143,6 +251,54 @@ void AGearPawn::Tick(float DeltaTime)
 		{
 			CurrentShield = FMath::Min(CombatStats.MaxShield, CurrentShield + CombatStats.ShieldRegenPerSec * DeltaTime);
 		}
+
+		if (CurrentSP < CombatStats.MaxSP)
+		{
+			CurrentSP = FMath::Min(CombatStats.MaxSP, CurrentSP + CombatStats.SPRegenPerSec * DeltaTime);
+		}
+
+		if (bFrenzyActive)
+		{
+			FrenzyTimeRemaining -= DeltaTime;
+			if (FrenzyTimeRemaining <= 0.f)
+			{
+				bFrenzyActive = false;
+				UpdateSkillBuffs();
+			}
+		}
+
+		// Siege Mode drains a small amount of SP continuously
+		if (bInSiegeMode)
+		{
+			CurrentSP = FMath::Max(0.f, CurrentSP - 14.f * DeltaTime);
+			if (CurrentSP <= 1.f)
+			{
+				bInSiegeMode = false;
+				if (FlightMovement) FlightMovement->SetSiegeMode(false);
+				UpdateSkillBuffs();
+			}
+		}
+	}
+}
+
+void AGearPawn::UpdateSkillBuffs()
+{
+	if (!WeaponComponent)
+	{
+		return;
+	}
+
+	if (bInSiegeMode)
+	{
+		WeaponComponent->SetSkillBuffs(1.65f, 1.55f); // Massive A-Gear Siege firepower
+	}
+	else if (bFrenzyActive)
+	{
+		WeaponComponent->SetSkillBuffs(1.75f, 1.25f); // Rapid-fire I-Gear Frenzy
+	}
+	else
+	{
+		WeaponComponent->SetSkillBuffs(1.0f, 1.0f);
 	}
 }
 
@@ -170,7 +326,6 @@ void AGearPawn::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 		if (PitchYawAction)
 		{
 			EIC->BindAction(PitchYawAction, ETriggerEvent::Triggered, this, &AGearPawn::HandlePitchYaw);
-			EIC->BindAction(PitchYawAction, ETriggerEvent::Completed, this, &AGearPawn::HandlePitchYawReleased);
 		}
 		if (RollAction)
 		{
@@ -204,6 +359,127 @@ void AGearPawn::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 		{
 			EIC->BindAction(FireAdvAction, ETriggerEvent::Started, this, &AGearPawn::HandleAdvancedFire);
 		}
+
+		// Runtime AceOnline class switches, SP skills, camera toggle, and AI wave spawner
+		if (AcePC)
+		{
+			if (AcePC->RuntimeSelectBGear) EIC->BindAction(AcePC->RuntimeSelectBGear, ETriggerEvent::Started, this, &AGearPawn::HandleSelectBGear);
+			if (AcePC->RuntimeSelectIGear) EIC->BindAction(AcePC->RuntimeSelectIGear, ETriggerEvent::Started, this, &AGearPawn::HandleSelectIGear);
+			if (AcePC->RuntimeSelectAGear) EIC->BindAction(AcePC->RuntimeSelectAGear, ETriggerEvent::Started, this, &AGearPawn::HandleSelectAGear);
+			if (AcePC->RuntimeSelectMGear) EIC->BindAction(AcePC->RuntimeSelectMGear, ETriggerEvent::Started, this, &AGearPawn::HandleSelectMGear);
+			if (AcePC->RuntimeSkillF1) EIC->BindAction(AcePC->RuntimeSkillF1, ETriggerEvent::Started, this, &AGearPawn::HandleSkillF1);
+			if (AcePC->RuntimeSkillF2) EIC->BindAction(AcePC->RuntimeSkillF2, ETriggerEvent::Started, this, &AGearPawn::HandleSkillF2);
+			if (AcePC->RuntimeSkillF3) EIC->BindAction(AcePC->RuntimeSkillF3, ETriggerEvent::Started, this, &AGearPawn::HandleSkillF3);
+			if (AcePC->RuntimeToggleCamera) EIC->BindAction(AcePC->RuntimeToggleCamera, ETriggerEvent::Started, this, &AGearPawn::HandleToggleCamera);
+			if (AcePC->RuntimeSpawnAIWave) EIC->BindAction(AcePC->RuntimeSpawnAIWave, ETriggerEvent::Started, this, &AGearPawn::HandleSpawnAIWave);
+		}
+	}
+}
+
+void AGearPawn::ReceiveSupportRepair(float ShieldAmount, float EnergyAmount)
+{
+	if (!HasAuthority() || bIsDead)
+	{
+		return;
+	}
+
+	CurrentShield = FMath::Min(CombatStats.MaxShield, CurrentShield + ShieldAmount);
+	CurrentEnergy = FMath::Min(CombatStats.MaxEnergy, CurrentEnergy + EnergyAmount);
+}
+
+void AGearPawn::ServerSelectGearType_Implementation(EGearType NewType)
+{
+	if (!bIsDead)
+	{
+		ApplyGearPreset(NewType, true);
+	}
+}
+
+void AGearPawn::ServerUseSkill_Implementation(int32 SkillSlot)
+{
+	if (bIsDead)
+	{
+		return;
+	}
+
+	if (SkillSlot == 1)
+	{
+		// F1: Class Signature Skill
+		switch (AceGearPresets::GetSignatureSkill(GearType))
+		{
+		case EGearSkillType::AirBombing:
+			if (CurrentSP >= 90.f && WeaponComponent)
+			{
+				CurrentSP -= 90.f;
+				WeaponComponent->FireAirBombingSalvo();
+			}
+			break;
+
+		case EGearSkillType::Frenzy:
+			if (CurrentSP >= 80.f)
+			{
+				CurrentSP -= 80.f;
+				bFrenzyActive = true;
+				FrenzyTimeRemaining = 7.0f;
+				if (FlightMovement) FlightMovement->RefillBoost(60.f);
+				UpdateSkillBuffs();
+			}
+			break;
+
+		case EGearSkillType::SiegeMode:
+			bInSiegeMode = !bInSiegeMode;
+			if (FlightMovement) FlightMovement->SetSiegeMode(bInSiegeMode);
+			UpdateSkillBuffs();
+			break;
+
+		case EGearSkillType::RepairField:
+			if (CurrentSP >= 95.f && GetWorld())
+			{
+				CurrentSP -= 95.f;
+				const float RepairRadiusSq = FMath::Square(15000.f);
+				for (TActorIterator<AGearPawn> It(GetWorld()); It; ++It)
+				{
+					AGearPawn* Ally = *It;
+					if (IsValid(Ally) && !Ally->IsDead() && Ally->GetFaction() == Faction)
+					{
+						if (FVector::DistSquared(GetActorLocation(), Ally->GetActorLocation()) <= RepairRadiusSq)
+						{
+							Ally->ReceiveSupportRepair(550.f, 350.f);
+						}
+					}
+				}
+			}
+			break;
+
+		default:
+			break;
+		}
+	}
+	else if (SkillSlot == 2)
+	{
+		// F2: Boost Overdrive (50 SP -> full boost)
+		if (CurrentSP >= 50.f && FlightMovement)
+		{
+			CurrentSP -= 50.f;
+			FlightMovement->RefillBoost(CombatStats.MaxBoostEnergy);
+		}
+	}
+	else if (SkillSlot == 3)
+	{
+		// F3: Emergency Shield Recharge (75 SP -> +40% shield)
+		if (CurrentSP >= 75.f)
+		{
+			CurrentSP -= 75.f;
+			CurrentShield = FMath::Min(CombatStats.MaxShield, CurrentShield + CombatStats.MaxShield * 0.4f);
+		}
+	}
+}
+
+void AGearPawn::ServerRequestSpawnAIWave_Implementation()
+{
+	if (AAceGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AAceGameMode>() : nullptr)
+	{
+		GM->SpawnAISquadron(GetActorLocation(), 3);
 	}
 }
 
@@ -258,15 +534,10 @@ void AGearPawn::OnRep_IsDead()
 
 void AGearPawn::HandlePitchYaw(const FInputActionValue& Value)
 {
-	const FVector2D Axis = Value.Get<FVector2D>();
-	InputYaw = Axis.X;
-	InputPitch = Axis.Y;
-}
-
-void AGearPawn::HandlePitchYawReleased(const FInputActionValue& Value)
-{
-	InputYaw = 0.f;
-	InputPitch = 0.f;
+	if (AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetController()))
+	{
+		AcePC->AccumulateVirtualCursor(Value.Get<FVector2D>());
+	}
 }
 
 void AGearPawn::HandleRoll(const FInputActionValue& Value)
@@ -305,4 +576,27 @@ void AGearPawn::HandleStandardFireEnded()
 void AGearPawn::HandleAdvancedFire()
 {
 	if (WeaponComponent) WeaponComponent->FireAdvancedWeapon();
+}
+
+void AGearPawn::HandleSelectBGear() { ServerSelectGearType(EGearType::BGear); }
+void AGearPawn::HandleSelectIGear() { ServerSelectGearType(EGearType::IGear); }
+void AGearPawn::HandleSelectAGear() { ServerSelectGearType(EGearType::AGear); }
+void AGearPawn::HandleSelectMGear() { ServerSelectGearType(EGearType::MGear); }
+void AGearPawn::HandleSkillF1() { ServerUseSkill(1); }
+void AGearPawn::HandleSkillF2() { ServerUseSkill(2); }
+void AGearPawn::HandleSkillF3() { ServerUseSkill(3); }
+void AGearPawn::HandleSpawnAIWave() { ServerRequestSpawnAIWave(); }
+
+void AGearPawn::HandleToggleCamera()
+{
+	bFirstPersonCamera = !bFirstPersonCamera;
+	if (CameraBoom)
+	{
+		CameraBoom->TargetArmLength = bFirstPersonCamera ? 0.f : 520.f;
+		CameraBoom->SocketOffset = bFirstPersonCamera ? FVector(90.f, 0.f, 25.f) : FVector(0.f, 0.f, 110.f);
+	}
+	if (ChassisMesh)
+	{
+		ChassisMesh->SetOwnerNoSee(bFirstPersonCamera);
+	}
 }

@@ -25,11 +25,17 @@ public:
 	/** Apply flight parameters from a GearDataAsset. */
 	void ApplyFlightParams(const FGearFlightParams& InParams, float InMaxBoostEnergy);
 
-	/** Set per-frame flight input from the owning player controller. */
+	/** Set per-frame flight input from the owning player controller or AI controller. */
 	void SetFlightInput(float Pitch, float Yaw, float Roll, float Throttle, bool bBoost);
 
 	/** Trigger an evasive barrel roll (-1 = left, +1 = right). */
 	void RequestBarrelRoll(int32 Direction);
+
+	/** Toggle A-Gear Siege Mode (anchors position while allowing pitch/yaw turret aim). */
+	void SetSiegeMode(bool bEnable) { bPendingSiegeMode = bEnable; }
+
+	/** Refill boost gauge (used by I-Gear Frenzy / Overdrive). */
+	void RefillBoost(float Amount) { BoostEnergy = FMath::Clamp(BoostEnergy + Amount, 0.f, MaxBoostEnergy); }
 
 	UFUNCTION(BlueprintPure, Category = "Flight")
 	float GetCurrentSpeed() const { return CurrentSpeed; }
@@ -45,6 +51,9 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Flight")
 	bool IsRolling() const { return bIsRolling; }
+
+	UFUNCTION(BlueprintPure, Category = "Flight")
+	bool IsInSiegeMode() const { return bInSiegeMode; }
 
 protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flight")
@@ -74,6 +83,7 @@ private:
 	bool bPendingBoost = false;
 	bool bPendingRollLeft = false;
 	bool bPendingRollRight = false;
+	bool bPendingSiegeMode = false;
 
 	// Runtime flight state
 	float CurrentSpeed = 1200.f;
@@ -81,6 +91,7 @@ private:
 	float MaxBoostEnergy = 100.f;
 	bool bIsBoosting = false;
 	bool bIsRolling = false;
+	bool bInSiegeMode = false;
 	float RollTimeRemaining = 0.f;
 	float RollCooldownRemaining = 0.f;
 	int32 ActiveRollDirection = 0;
