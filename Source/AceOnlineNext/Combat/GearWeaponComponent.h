@@ -39,9 +39,12 @@ public:
 	/** Temporary skill buffs (Frenzy / Siege Mode). */
 	void SetSkillBuffs(float InFireRateMultiplier, float InDamageMultiplier);
 
-	/** Returns the currently locked enemy Gear (if any). */
+	/** RPG Attack stat multiplier from FAceProgressionState. */
+	void SetAttackStatMultiplier(float InAttackMultiplier) { AttackStatMult = FMath::Clamp(InAttackMultiplier, 0.5f, 4.0f); }
+
+	/** Returns the currently locked enemy Gear or enemy Mothership (if any). */
 	UFUNCTION(BlueprintPure, Category = "Combat|LockOn")
-	AGearPawn* GetLockedTarget() const { return LockedTarget.Get(); }
+	AActor* GetLockedTarget() const { return LockedTarget.Get(); }
 
 	UFUNCTION(BlueprintPure, Category = "Combat|StandardWeapon")
 	float GetOverheatRatio() const { return FMath::Clamp(StandardHeat / 100.f, 0.f, 1.f); }
@@ -56,7 +59,7 @@ public:
 	}
 
 	/** Allow AI controllers to set a locked target directly on the server. */
-	void SetLockedTargetServer(AGearPawn* NewTarget) { LockedTarget = NewTarget; }
+	void SetLockedTargetServer(AActor* NewTarget) { LockedTarget = NewTarget; }
 
 protected:
 	// Standard weapon tuning
@@ -117,6 +120,7 @@ private:
 	float BaseMissileDamageMult = 1.0f;
 	float SkillFireRateMult = 1.0f;
 	float SkillDamageMult = 1.0f;
+	float AttackStatMult = 1.0f;
 
-	TWeakObjectPtr<AGearPawn> LockedTarget;
+	TWeakObjectPtr<AActor> LockedTarget;
 };

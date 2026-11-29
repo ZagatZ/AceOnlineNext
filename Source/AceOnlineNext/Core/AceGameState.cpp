@@ -1,4 +1,5 @@
 #include "Core/AceGameState.h"
+#include "World/AceMothership.h"
 #include "Net/UnrealNetwork.h"
 
 void AAceGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -8,4 +9,7 @@ void AAceGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLif
 	DOREPLIFETIME(AAceGameState, BCUScore);
 	DOREPLIFETIME(AAceGameState, ANIScore);
 	DOREPLIFETIME(AAceGameState, bMothershipWarActive);
+	DOREPLIFETIME(AAceGameState, LastWinningFaction);
+	DOREPLIFETIME(AAceGameState, BCUMothership);
+	DOREPLIFETIME(AAceGameState, ANIMothership);
 }

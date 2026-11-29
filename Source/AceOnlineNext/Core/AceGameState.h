@@ -2,10 +2,13 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/GameStateBase.h"
+#include "Data/GearTypes.h"
 #include "AceGameState.generated.h"
 
+class AAceMothership;
+
 /**
- * Replicated zone state (Nation War scores, Mothership status, active player counts).
+ * Replicated zone state (Nation War scores, live Motherships, victory banner).
  */
 UCLASS()
 class ACEONLINENEXT_API AAceGameState : public AGameStateBase
@@ -23,4 +26,13 @@ public:
 
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "NationWar")
 	bool bMothershipWarActive = false;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "NationWar")
+	EFactionType LastWinningFaction = EFactionType::Neutral;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "NationWar")
+	TObjectPtr<AAceMothership> BCUMothership;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "NationWar")
+	TObjectPtr<AAceMothership> ANIMothership;
 };

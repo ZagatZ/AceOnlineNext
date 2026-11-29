@@ -41,6 +41,91 @@ enum class EGearSkillType : uint8
 };
 
 /**
+ * Classic AceOnline 6-attribute RPG stat indices.
+ */
+UENUM(BlueprintType)
+enum class EAceStatType : uint8
+{
+	Attack  = 0 UMETA(DisplayName = "Attack (Weapon Damage)"),
+	Defense = 1 UMETA(DisplayName = "Defense (Damage Mitigation)"),
+	Fuel    = 2 UMETA(DisplayName = "Fuel (Boost Capacity & Speed)"),
+	Spirit  = 3 UMETA(DisplayName = "Spirit (Max SP & Regen)"),
+	Agility = 4 UMETA(DisplayName = "Agility (Evasion & Turn Rate)"),
+	Shield  = 5 UMETA(DisplayName = "Shield (Max Shield & Regen)")
+};
+
+/**
+ * Classic AceOnline 6-stat build + progression state (replicated per Gear).
+ */
+USTRUCT(BlueprintType)
+struct FAceProgressionState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Progression")
+	int32 Level = 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Progression")
+	int32 CurrentXP = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Progression")
+	int32 XPToNextLevel = 500;
+
+	/** Standard AceOnline currency earned from kills & Nation Wars. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Progression")
+	int32 SPI = 1000;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Progression")
+	int32 UnspentStatPoints = 6;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Progression")
+	int32 Kills = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Progression")
+	int32 Deaths = 0;
+
+	// The 6 classic AceOnline stats
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats")
+	int32 Attack = 10;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats")
+	int32 Defense = 10;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats")
+	int32 Fuel = 10;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats")
+	int32 Spirit = 10;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats")
+	int32 Agility = 10;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats")
+	int32 Shield = 10;
+
+	/** Damage multiplier from Attack stat (+2% per point over 10). */
+	float GetAttackMultiplier() const { return 1.0f + FMath::Max(0, Attack - 10) * 0.02f; }
+
+	/** Incoming damage reduction from Defense stat (capped at 55%). */
+	float GetDefenseMitigation() const { return FMath::Clamp(FMath::Max(0, Defense - 10) * 0.012f, 0.f, 0.55f); }
+
+	/** Evasion probability from Agility stat (capped at 45%, iconic AceOnline evade builds!). */
+	float GetEvasionChance() const { return FMath::Clamp(0.05f + FMath::Max(0, Agility - 10) * 0.008f, 0.f, 0.45f); }
+
+	/** Maneuverability bonus from Agility. */
+	float GetTurnRateMultiplier() const { return 1.0f + FMath::Max(0, Agility - 10) * 0.006f; }
+
+	/** Max Boost bonus from Fuel stat. */
+	float GetBoostBonus() const { return FMath::Max(0, Fuel - 10) * 4.5f; }
+
+	/** Max SP bonus from Spirit stat. */
+	float GetSPBonus() const { return FMath::Max(0, Spirit - 10) * 14.f; }
+
+	/** Max Shield bonus from Shield stat. */
+	float GetShieldBonus() const { return FMath::Max(0, Shield - 10) * 45.f; }
+};
+
+/**
  * Arcade flight handling parameters tuned per Gear archetype.
  */
 USTRUCT(BlueprintType)
@@ -135,9 +220,9 @@ struct FGearCombatStats
 	float MaxBoostEnergy = 100.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats")
-	float RadarRange = 40000.f; // 400m in UE cm
+	float RadarRange = 45000.f; // 450m in UE cm
 
-	/** Number of missiles fired per Advanced Weapon salvo (e.g., 2x2 = 4). */
+	/** Number of missiles fired per Advanced Weapon salvo. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapons")
 	int32 MissileSalvoCount = 2;
 
@@ -175,12 +260,16 @@ struct FReplicatedFlightState
 	uint8 bInSiegeMode : 1;
 
 	UPROPERTY()
+	uint8 bIsLanded : 1;
+
+	UPROPERTY()
 	uint16 SequenceNumber = 0;
 
 	FReplicatedFlightState()
 		: bIsBoosting(false)
 		, bIsRolling(false)
 		, bInSiegeMode(false)
+		, bIsLanded(false)
 	{
 	}
 };
@@ -218,6 +307,9 @@ struct FGearFlightInput
 	uint8 bSiegeMode : 1;
 
 	UPROPERTY()
+	uint8 bLanded : 1;
+
+	UPROPERTY()
 	float DeltaTime = 0.f;
 
 	UPROPERTY()
@@ -228,6 +320,7 @@ struct FGearFlightInput
 		, bBarrelRollLeft(false)
 		, bBarrelRollRight(false)
 		, bSiegeMode(false)
+		, bLanded(false)
 	{
 	}
 };
@@ -245,7 +338,6 @@ namespace AceGearPresets
 		switch (Type)
 		{
 		case EGearType::BGear:
-			// Balanced Bomber / All-Rounder
 			OutFlight.MinSpeed = 900.f;
 			OutFlight.MaxNormalSpeed = 3600.f;
 			OutFlight.BoostSpeed = 6200.f;
@@ -260,7 +352,6 @@ namespace AceGearPresets
 			break;
 
 		case EGearType::IGear:
-			// High-speed Interceptor / Dogfighter
 			OutFlight.MinSpeed = 1200.f;
 			OutFlight.MaxNormalSpeed = 4400.f;
 			OutFlight.BoostSpeed = 7600.f;
@@ -278,7 +369,6 @@ namespace AceGearPresets
 			break;
 
 		case EGearType::AGear:
-			// Heavy Hover Tank / Siege Artillery
 			OutFlight.MinSpeed = 0.f;
 			OutFlight.MaxNormalSpeed = 2600.f;
 			OutFlight.BoostSpeed = 4600.f;
@@ -294,7 +384,6 @@ namespace AceGearPresets
 			break;
 
 		case EGearType::MGear:
-			// Agile Support / Reverse Flight
 			OutFlight.MinSpeed = 800.f;
 			OutFlight.MaxNormalSpeed = 3300.f;
 			OutFlight.BoostSpeed = 5800.f;
@@ -333,6 +422,16 @@ namespace AceGearPresets
 		case EGearType::AGear: return EGearSkillType::SiegeMode;
 		case EGearType::MGear: return EGearSkillType::RepairField;
 		default: return EGearSkillType::None;
+		}
+	}
+
+	inline FLinearColor GetFactionColor(EFactionType Faction)
+	{
+		switch (Faction)
+		{
+		case EFactionType::BCU: return FLinearColor(0.12f, 0.58f, 1.0f, 1.0f);
+		case EFactionType::ANI: return FLinearColor(1.0f, 0.22f, 0.16f, 1.0f);
+		default:                return FLinearColor(0.75f, 0.8f, 0.85f, 1.0f);
 		}
 	}
 }

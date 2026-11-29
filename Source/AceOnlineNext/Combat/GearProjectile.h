@@ -7,6 +7,7 @@
 class USphereComponent;
 class UStaticMeshComponent;
 class UNiagaraComponent;
+class UMaterialInstanceDynamic;
 
 UENUM(BlueprintType)
 enum class EProjectileKind : uint8
@@ -75,6 +76,9 @@ private:
 	float Damage = 35.f;
 	float LifeRemaining = 0.f;
 	float HomingTurnRate = 180.f;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> ProjectileMID;
 
 	TWeakObjectPtr<AActor> HomingTarget;
 	TWeakObjectPtr<AActor> ShooterActor;

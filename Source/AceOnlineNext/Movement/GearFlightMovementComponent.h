@@ -34,7 +34,13 @@ public:
 	/** Toggle A-Gear Siege Mode (anchors position while allowing pitch/yaw turret aim). */
 	void SetSiegeMode(bool bEnable) { bPendingSiegeMode = bEnable; }
 
-	/** Refill boost gauge (used by I-Gear Frenzy / Overdrive). */
+	/** Toggle Base Landing / Docked state (zero movement while repairing on landing pad). */
+	void SetLanded(bool bEnable) { bPendingLanded = bEnable; }
+
+	/** Apply Fuel & Agility RPG stat bonuses. */
+	void SetStatBonuses(float InTurnRateMultiplier, float InExtraMaxBoost);
+
+	/** Refill boost gauge (used by I-Gear Frenzy / Overdrive / Base Repair). */
 	void RefillBoost(float Amount) { BoostEnergy = FMath::Clamp(BoostEnergy + Amount, 0.f, MaxBoostEnergy); }
 
 	UFUNCTION(BlueprintPure, Category = "Flight")
@@ -54,6 +60,9 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Flight")
 	bool IsInSiegeMode() const { return bInSiegeMode; }
+
+	UFUNCTION(BlueprintPure, Category = "Flight")
+	bool IsLanded() const { return bIsLanded; }
 
 protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flight")
@@ -84,14 +93,18 @@ private:
 	bool bPendingRollLeft = false;
 	bool bPendingRollRight = false;
 	bool bPendingSiegeMode = false;
+	bool bPendingLanded = false;
 
 	// Runtime flight state
 	float CurrentSpeed = 1200.f;
 	float BoostEnergy = 100.f;
+	float BaseMaxBoostEnergy = 100.f;
 	float MaxBoostEnergy = 100.f;
+	float StatTurnMultiplier = 1.0f;
 	bool bIsBoosting = false;
 	bool bIsRolling = false;
 	bool bInSiegeMode = false;
+	bool bIsLanded = false;
 	float RollTimeRemaining = 0.f;
 	float RollCooldownRemaining = 0.f;
 	int32 ActiveRollDirection = 0;

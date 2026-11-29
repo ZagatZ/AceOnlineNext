@@ -2,6 +2,8 @@
 #include "Movement/GearFlightMovementComponent.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "NiagaraComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/DamageType.h"
@@ -15,7 +17,7 @@ AGearProjectile::AGearProjectile()
 	bReplicates = false; // Projectiles are spawned locally via lightweight RPCs + validated on server
 
 	CollisionSphere = CreateDefaultSubobject<USphereComponent>(TEXT("CollisionSphere"));
-	CollisionSphere->InitSphereRadius(22.f);
+	CollisionSphere->InitSphereRadius(30.f);
 	CollisionSphere->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	CollisionSphere->SetCollisionResponseToAllChannels(ECR_Overlap);
 	CollisionSphere->OnComponentBeginOverlap.AddDynamic(this, &AGearProjectile::OnProjectileOverlap);
@@ -29,7 +31,7 @@ AGearProjectile::AGearProjectile()
 	if (DefaultSphereMesh.Succeeded())
 	{
 		ProjectileMesh->SetStaticMesh(DefaultSphereMesh.Object);
-		ProjectileMesh->SetRelativeScale3D(FVector(0.35f, 0.15f, 0.15f));
+		ProjectileMesh->SetRelativeScale3D(FVector(0.55f, 0.16f, 0.16f));
 	}
 
 	TrailVFX = CreateDefaultSubobject<UNiagaraComponent>(TEXT("TrailVFX"));
@@ -58,6 +60,29 @@ void AGearProjectile::ActivateProjectile(
 	HomingTarget = InHomingTarget;
 	HomingTurnRate = InTurnRateDegPerSec;
 	bActiveInPool = true;
+
+	// Visual distinction between rapid-fire tracer rounds and homing missiles (zero per-shot allocation)
+	if (!ProjectileMID && ProjectileMesh)
+	{
+		if (UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+		{
+			ProjectileMID = ProjectileMesh->CreateDynamicMaterialInstance(0, BaseMat);
+		}
+	}
+
+	if (ProjectileMesh)
+	{
+		if (Kind == EProjectileKind::HomingMissile)
+		{
+			ProjectileMesh->SetRelativeScale3D(FVector(1.3f, 0.34f, 0.34f));
+			if (ProjectileMID) ProjectileMID->SetVectorParameterValue(TEXT("Color"), FLinearColor(2.5f, 0.45f, 0.08f, 1.f));
+		}
+		else
+		{
+			ProjectileMesh->SetRelativeScale3D(FVector(0.75f, 0.14f, 0.14f));
+			if (ProjectileMID) ProjectileMID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.35f, 2.2f, 2.5f, 1.f));
+		}
+	}
 
 	SetActorLocationAndRotation(SpawnLocation, SpawnRotation, false, nullptr, ETeleportType::TeleportPhysics);
 	SetActorHiddenInGame(false);
@@ -129,6 +154,18 @@ void AGearProjectile::Tick(float DeltaTime)
 
 	if (Hit.IsValidBlockingHit())
 	{
+		if (AActor* HitActor = Hit.GetActor())
+		{
+			if (HitActor != ShooterActor.Get() && GetWorld() && GetWorld()->GetNetMode() != NM_Client)
+			{
+				AController* InstigatorController = nullptr;
+				if (APawn* ShooterPawn = Cast<APawn>(ShooterActor.Get()))
+				{
+					InstigatorController = ShooterPawn->GetController();
+				}
+				UGameplayStatics::ApplyDamage(HitActor, Damage, InstigatorController, ShooterActor.Get(), UDamageType::StaticClass());
+			}
+		}
 		DeactivateProjectile();
 	}
 }

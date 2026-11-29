@@ -7,7 +7,7 @@
 class AGearPawn;
 
 /**
- * Lightweight, zero-BehaviorTree AI Controller for AceOnline dogfight bots & 100+ Gear stress tests.
+ * Lightweight, zero-BehaviorTree AI Controller for AceOnline dogfight bots & Mothership War assault.
  * Uses pure math steering directly into UGearFlightMovementComponent and UGearWeaponComponent
  * to keep server CPU cost minimal even with 100+ active AI Gears.
  */
@@ -25,9 +25,8 @@ protected:
 	void AcquireTarget(AGearPawn* SelfGear);
 
 private:
-	TWeakObjectPtr<AGearPawn> CurrentTarget;
+	TWeakObjectPtr<AActor> CurrentTarget;
 	float TargetScanTimer = 0.f;
-	float FireBurstTimer = 0.f;
 	float MissileTimer = 3.f;
 	float RollCooldown = 0.f;
 };

@@ -24,9 +24,17 @@ void UGearFlightMovementComponent::GetLifetimeReplicatedProps(TArray<FLifetimePr
 void UGearFlightMovementComponent::ApplyFlightParams(const FGearFlightParams& InParams, float InMaxBoostEnergy)
 {
 	FlightParams = InParams;
-	MaxBoostEnergy = FMath::Max(1.f, InMaxBoostEnergy);
+	BaseMaxBoostEnergy = FMath::Max(1.f, InMaxBoostEnergy);
+	MaxBoostEnergy = FMath::Max(BaseMaxBoostEnergy, MaxBoostEnergy);
 	BoostEnergy = FMath::Clamp(BoostEnergy, 0.f, MaxBoostEnergy);
 	CurrentSpeed = FMath::Clamp(CurrentSpeed, FlightParams.bCanReverseFlight ? -FlightParams.MinSpeed : FlightParams.MinSpeed, FlightParams.BoostSpeed);
+}
+
+void UGearFlightMovementComponent::SetStatBonuses(float InTurnRateMultiplier, float InExtraMaxBoost)
+{
+	StatTurnMultiplier = FMath::Clamp(InTurnRateMultiplier, 0.5f, 2.5f);
+	MaxBoostEnergy = BaseMaxBoostEnergy + FMath::Max(0.f, InExtraMaxBoost);
+	BoostEnergy = FMath::Clamp(BoostEnergy, 0.f, MaxBoostEnergy);
 }
 
 void UGearFlightMovementComponent::SetFlightInput(float Pitch, float Yaw, float Roll, float Throttle, bool bBoost)
@@ -73,6 +81,7 @@ void UGearFlightMovementComponent::TickComponent(float DeltaTime, ELevelTick Tic
 		InputFrame.bBarrelRollLeft = bPendingRollLeft;
 		InputFrame.bBarrelRollRight = bPendingRollRight;
 		InputFrame.bSiegeMode = bPendingSiegeMode;
+		InputFrame.bLanded = bPendingLanded;
 		InputFrame.DeltaTime = FMath::Clamp(DeltaTime, 0.001f, 0.1f);
 		InputFrame.SequenceNumber = NextSequenceNumber++;
 
@@ -104,6 +113,7 @@ void UGearFlightMovementComponent::TickComponent(float DeltaTime, ELevelTick Tic
 		InputFrame.bBarrelRollLeft = bPendingRollLeft;
 		InputFrame.bBarrelRollRight = bPendingRollRight;
 		InputFrame.bSiegeMode = bPendingSiegeMode;
+		InputFrame.bLanded = bPendingLanded;
 		InputFrame.DeltaTime = FMath::Clamp(DeltaTime, 0.001f, 0.1f);
 		InputFrame.SequenceNumber = NextSequenceNumber++;
 
@@ -118,6 +128,7 @@ void UGearFlightMovementComponent::TickComponent(float DeltaTime, ELevelTick Tic
 		ServerFlightState.bIsBoosting = bIsBoosting;
 		ServerFlightState.bIsRolling = bIsRolling;
 		ServerFlightState.bInSiegeMode = bInSiegeMode;
+		ServerFlightState.bIsLanded = bIsLanded;
 		ServerFlightState.SequenceNumber = InputFrame.SequenceNumber;
 	}
 	else if (LocalRole == ROLE_SimulatedProxy)
@@ -149,13 +160,32 @@ void UGearFlightMovementComponent::ServerSendFlightInput_Implementation(const FG
 	ServerFlightState.bIsBoosting = bIsBoosting;
 	ServerFlightState.bIsRolling = bIsRolling;
 	ServerFlightState.bInSiegeMode = bInSiegeMode;
+	ServerFlightState.bIsLanded = bIsLanded;
 	ServerFlightState.SequenceNumber = Sanitized.SequenceNumber;
 }
 
 void UGearFlightMovementComponent::SimulateStep(const FGearFlightInput& Input)
 {
 	const float Dt = Input.DeltaTime;
-	bInSiegeMode = Input.bSiegeMode && FlightParams.bCanHover;
+	bIsLanded = Input.bLanded;
+	bInSiegeMode = !bIsLanded && Input.bSiegeMode && FlightParams.bCanHover;
+
+	if (bIsLanded)
+	{
+		// Docked on Nation Landing Pad: parked level with zero thrust & rapid boost recovery
+		bIsBoosting = false;
+		bIsRolling = false;
+		CurrentSpeed = 0.f;
+		Velocity = FVector::ZeroVector;
+		BoostEnergy = FMath::Min(MaxBoostEnergy, BoostEnergy + FlightParams.BoostRegenRate * 3.f * Dt);
+
+		FRotator LevelRot = UpdatedComponent->GetComponentRotation();
+		LevelRot.Pitch = FMath::FInterpTo(LevelRot.Pitch, 0.f, Dt, 6.f);
+		LevelRot.Roll = FMath::FInterpTo(LevelRot.Roll, 0.f, Dt, 6.f);
+		FHitResult Hit;
+		SafeMoveUpdatedComponent(FVector::ZeroVector, LevelRot.Quaternion(), true, Hit);
+		return;
+	}
 
 	// Cooldowns & evasive barrel roll handling
 	if (RollCooldownRemaining > 0.f)
@@ -203,10 +233,10 @@ void UGearFlightMovementComponent::SimulateStep(const FGearFlightInput& Input)
 	}
 
 	// Angular rotation (local-space arcade flight; Siege Mode acts like an anchored turret)
-	const float TurnBoost = bInSiegeMode ? 1.35f : 1.0f;
+	const float TurnBoost = (bInSiegeMode ? 1.35f : 1.0f) * StatTurnMultiplier;
 	const float PitchDelta = Input.Pitch * FlightParams.PitchRate * TurnBoost * Dt;
 	const float YawDelta = Input.Yaw * FlightParams.YawRate * TurnBoost * Dt;
-	const float RollDelta = bInSiegeMode ? 0.f : ((bIsRolling ? (ActiveRollDirection * 720.f) : (Input.Roll * FlightParams.RollRate)) * Dt);
+	const float RollDelta = bInSiegeMode ? 0.f : ((bIsRolling ? (ActiveRollDirection * 720.f) : (Input.Roll * FlightParams.RollRate * StatTurnMultiplier)) * Dt);
 
 	const FQuat CurrentQuat = UpdatedComponent->GetComponentQuat();
 	const FQuat DeltaQuat = FQuat(FRotator(PitchDelta, YawDelta, RollDelta));
@@ -299,6 +329,7 @@ void UGearFlightMovementComponent::OnRep_ServerFlightState()
 		bIsBoosting = ServerFlightState.bIsBoosting;
 		bIsRolling = ServerFlightState.bIsRolling;
 		bInSiegeMode = ServerFlightState.bInSiegeMode;
+		bIsLanded = ServerFlightState.bIsLanded;
 		Velocity = ServerFlightState.Velocity;
 	}
 }

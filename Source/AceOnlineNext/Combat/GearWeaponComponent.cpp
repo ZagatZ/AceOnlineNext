@@ -1,6 +1,7 @@
 #include "Combat/GearWeaponComponent.h"
 #include "Combat/ProjectilePoolSubsystem.h"
 #include "Gear/GearPawn.h"
+#include "World/AceMothership.h"
 #include "EngineUtils.h"
 #include "Engine/World.h"
 
@@ -35,13 +36,13 @@ void UGearWeaponComponent::FireAdvancedWeapon()
 		return;
 	}
 
-	ExecuteFire(EProjectileKind::HomingMissile, MissileSalvoCount, BaseMissileDamageMult * SkillDamageMult);
+	ExecuteFire(EProjectileKind::HomingMissile, MissileSalvoCount, BaseMissileDamageMult * SkillDamageMult * AttackStatMult);
 	AdvancedCooldownRemaining = AdvancedCooldown / SkillFireRateMult;
 }
 
 void UGearWeaponComponent::FireAirBombingSalvo()
 {
-	ExecuteFire(EProjectileKind::HomingMissile, 6, BaseMissileDamageMult * 1.35f);
+	ExecuteFire(EProjectileKind::HomingMissile, 6, BaseMissileDamageMult * 1.35f * AttackStatMult);
 }
 
 void UGearWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -69,20 +70,20 @@ void UGearWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		}
 	}
 
-	APawn* OwnerPawn = Cast<APawn>(GetOwner());
-	if (!OwnerPawn)
+	AGearPawn* OwnerGear = Cast<AGearPawn>(GetOwner());
+	if (!OwnerGear || OwnerGear->IsDead() || OwnerGear->IsLanded())
 	{
 		return;
 	}
 
-	const bool bCanControlFire = OwnerPawn->IsLocallyControlled() || (OwnerPawn->HasAuthority() && !OwnerPawn->IsPlayerControlled());
+	const bool bCanControlFire = OwnerGear->IsLocallyControlled() || (OwnerGear->HasAuthority() && !OwnerGear->IsPlayerControlled());
 	if (!bCanControlFire)
 	{
 		return;
 	}
 
 	// Scan for lock-on targets at 10 Hz for player-controlled Gears
-	if (OwnerPawn->IsLocallyControlled())
+	if (OwnerGear->IsLocallyControlled())
 	{
 		LockScanTimer -= DeltaTime;
 		if (LockScanTimer <= 0.f)
@@ -94,7 +95,7 @@ void UGearWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 
 	if (bStandardFireActive && !bOverheated && StandardCooldownRemaining <= 0.f)
 	{
-		ExecuteFire(EProjectileKind::StandardBullet, 1, BaseStandardDamageMult * SkillDamageMult);
+		ExecuteFire(EProjectileKind::StandardBullet, 1, BaseStandardDamageMult * SkillDamageMult * AttackStatMult);
 		StandardCooldownRemaining = StandardFireInterval / SkillFireRateMult;
 
 		StandardHeat += HeatPerShot;
@@ -120,9 +121,10 @@ void UGearWeaponComponent::UpdateTargetLock(float DeltaTime)
 	const FVector Forward = OwnerGear->GetActorForwardVector();
 	const float CosMaxAngle = FMath::Cos(FMath::DegreesToRadians(LockOnHalfAngleDeg));
 
-	AGearPawn* BestTarget = nullptr;
+	AActor* BestTarget = nullptr;
 	float BestScore = -1.f;
 
+	// 1. Scan enemy Gears
 	for (TActorIterator<AGearPawn> It(World); It; ++It)
 	{
 		AGearPawn* Candidate = *It;
@@ -131,7 +133,6 @@ void UGearWeaponComponent::UpdateTargetLock(float DeltaTime)
 			continue;
 		}
 
-		// Skip allies of the same nation
 		if (Candidate->GetFaction() != EFactionType::Neutral && Candidate->GetFaction() == OwnerGear->GetFaction())
 		{
 			continue;
@@ -149,6 +150,36 @@ void UGearWeaponComponent::UpdateTargetLock(float DeltaTime)
 		{
 			BestScore = Dot;
 			BestTarget = Candidate;
+		}
+	}
+
+	// 2. Scan enemy Motherships (extended lock-on range for capital ships)
+	const float MothershipRangeSq = FMath::Square(LockOnMaxRange * 1.45f);
+	for (TActorIterator<AAceMothership> It(World); It; ++It)
+	{
+		AAceMothership* Ship = *It;
+		if (!IsValid(Ship) || Ship->IsDestroyed())
+		{
+			continue;
+		}
+
+		if (Ship->GetFaction() == OwnerGear->GetFaction())
+		{
+			continue;
+		}
+
+		const FVector ToShip = Ship->GetActorLocation() - Origin;
+		const float DistSq = ToShip.SizeSquared();
+		if (DistSq > MothershipRangeSq || DistSq < 1.f)
+		{
+			continue;
+		}
+
+		const float Dot = FVector::DotProduct(Forward, ToShip.GetSafeNormal());
+		if (Dot >= CosMaxAngle && Dot > BestScore)
+		{
+			BestScore = Dot;
+			BestTarget = Ship;
 		}
 	}
 
@@ -186,7 +217,7 @@ void UGearWeaponComponent::ServerFireWeapon_Implementation(
 	float DamageMultiplier)
 {
 	const int32 ClampedSalvo = FMath::Clamp(SalvoCount, 1, 6);
-	const float ClampedMult = FMath::Clamp(DamageMultiplier, 0.25f, 3.0f);
+	const float ClampedMult = FMath::Clamp(DamageMultiplier, 0.25f, 4.0f);
 	MulticastSpawnProjectile(Kind, SpawnLocation, SpawnRotation, TargetActor, ClampedSalvo, ClampedMult);
 }
 
@@ -216,7 +247,6 @@ void UGearWeaponComponent::MulticastSpawnProjectile_Implementation(
 
 	for (int32 i = 0; i < SalvoCount; ++i)
 	{
-		// Spread wingtip launch positions symmetrically for multi-missile salvos
 		const float CenteredIndex = static_cast<float>(i) - (static_cast<float>(SalvoCount - 1) * 0.5f);
 		const FVector WingOffset = bIsMissile
 			? (RightVec * (CenteredIndex * 75.f) - UpVec * 25.f)
