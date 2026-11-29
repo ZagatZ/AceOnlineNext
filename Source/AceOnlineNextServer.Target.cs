@@ -9,8 +9,5 @@ public class AceOnlineNextServerTarget : TargetRules
 		DefaultBuildSettings = BuildSettingsVersion.Latest;
 		IncludeOrderVersion = EngineIncludeOrderVersion.Latest;
 		ExtraModuleNames.Add("AceOnlineNext");
-
-		// Enable Iris replication on dedicated server builds
-		bUseIris = true;
 	}
 }

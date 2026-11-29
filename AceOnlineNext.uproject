@@ -22,10 +22,6 @@
 		{
 			"Name": "Niagara",
 			"Enabled": true
-		},
-		{
-			"Name": "Iris",
-			"Enabled": true
 		}
 	]
 }

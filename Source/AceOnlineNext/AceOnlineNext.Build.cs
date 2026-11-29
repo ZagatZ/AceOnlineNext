@@ -22,8 +22,5 @@ public class AceOnlineNext : ModuleRules
 			"Slate",
 			"SlateCore"
 		});
-
-		// Enable Iris replication APIs when supported by the build target
-		SetupIrisSupport(Target);
 	}
 }
