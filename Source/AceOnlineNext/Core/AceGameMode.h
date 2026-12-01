@@ -48,6 +48,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "NationWar|AI")
 	void SpawnAISquadron(const FVector& AroundLocation, int32 CountPerFaction = 3);
 
+	/** Populate the PvE Grind Sector with patrolling drones and a Sector Mini-Boss. */
+	UFUNCTION(BlueprintCallable, Category = "PvE")
+	void SpawnPvEGrindZone(const FVector& ZoneCenter);
+
 protected:
 	EFactionType AssignBalancedFaction();
 	void RespawnPlayer(

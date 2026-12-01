@@ -99,6 +99,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Gear|Flight")
 	bool IsNearFriendlyLandingPad() const;
 
+	/** Returns true if inside friendly Nation Safe Base / City dome (100% damage immunity). */
+	UFUNCTION(BlueprintPure, Category = "Gear|Flight")
+	bool IsInSafeZone() const;
+
 	void SetFaction(EFactionType NewFaction);
 
 	/** Apply an AceOnline Gear class preset (B / I / A / M) on server or local preview. */
@@ -116,8 +120,8 @@ public:
 	/** Award XP & SPI on server (handles Level-Ups, SaveGame persistence & client notifications). */
 	void AwardCombatRewards(int32 XPAmount, int32 SPIAmount, bool bCountAsKill);
 
-	/** Restore shield/energy (used by M-Gear Repair Field). */
-	void ReceiveSupportRepair(float ShieldAmount, float EnergyAmount);
+	/** Restore shield/energy + grant M-Gear Defense/Evasion support buff. */
+	void ReceiveSupportRepair(float ShieldAmount, float EnergyAmount, float BuffDurationSec = 15.f);
 
 	/** Rapid restore when docked on friendly Base Pad or consuming Repair Kits. */
 	void ReceiveBaseDockRepair(float ShieldAmount, float EnergyAmount, float SPAmount, float BoostAmount);
@@ -138,6 +142,9 @@ public:
 
 	UFUNCTION(Client, Unreliable)
 	void ClientNotifyHitConfirm();
+
+	UFUNCTION(Client, Unreliable)
+	void ClientSpawnFloatingDamage(FVector_NetQuantize WorldPos, int32 DamageValue, EAceHitFlag HitFlag);
 
 protected:
 	// Core components
@@ -306,6 +313,9 @@ protected:
 	void HandleBoostEnded();
 	void HandleBarrelRollLeft();
 	void HandleBarrelRollRight();
+	void HandleTapLeft();
+	void HandleTapRight();
+	void HandleCycleTarget();
 	void HandleStandardFireStarted();
 	void HandleStandardFireEnded();
 	void HandleAdvancedFire();
@@ -360,7 +370,10 @@ private:
 	FGearCombatStats CombatStats;
 	float TimeSinceLastHit = 0.f;
 	float FrenzyTimeRemaining = 0.f;
+	float SupportBuffRemaining = 0.f;
 	float WarpCooldownRemaining = 0.f;
+	float LastTapLeftTime = -10.f;
+	float LastTapRightTime = -10.f;
 	bool bGambleToggleAdvanced = false;
 	bool bProfileLoaded = false;
 
@@ -371,4 +384,5 @@ private:
 
 	float DefaultFOV = 90.f;
 	float BoostFOV = 108.f;
+	float SiegeFOV = 58.f;
 };

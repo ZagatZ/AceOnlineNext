@@ -217,3 +217,18 @@ void UGearEquipmentComponent::TryUseRepairKit(int32 KitType)
 		OwnerGear->ClientNotifyCombatEvent(TEXT("Out of Kits! Press [B] to buy Supply Bundle (600 SPI)"), FLinearColor(1.f, 0.6f, 0.25f, 1.f));
 	}
 }
+
+void UGearEquipmentComponent::GrantBonusLoot(int32 ExtraKits, int32 ExtraProtectCards)
+{
+	AGearPawn* OwnerGear = Cast<AGearPawn>(GetOwner());
+	if (!OwnerGear || !OwnerGear->HasAuthority())
+	{
+		return;
+	}
+
+	Loadout.ShieldKits += ExtraKits;
+	Loadout.EnergyKits += ExtraKits;
+	Loadout.SPKits += ExtraKits;
+	Loadout.ProtectCards += ExtraProtectCards;
+	OwnerGear->SavePilotProfile();
+}

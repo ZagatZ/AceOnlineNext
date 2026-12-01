@@ -50,6 +50,9 @@ public:
 	float GetCurrentSpeed() const { return CurrentSpeed; }
 
 	UFUNCTION(BlueprintPure, Category = "Flight")
+	float GetSpeedRatio() const { return FlightParams.BoostSpeed > 0.f ? FMath::Clamp(CurrentSpeed / FlightParams.BoostSpeed, 0.f, 1.f) : 0.f; }
+
+	UFUNCTION(BlueprintPure, Category = "Flight")
 	float GetBoostEnergy() const { return BoostEnergy; }
 
 	UFUNCTION(BlueprintPure, Category = "Flight")
@@ -112,6 +115,13 @@ private:
 	float RollTimeRemaining = 0.f;
 	float RollCooldownRemaining = 0.f;
 	int32 ActiveRollDirection = 0;
+
+	// Authentic AceOnline horizon-stabilized Euler angles (never flips upside down accidentally!)
+	float FlightYaw = 0.f;
+	float FlightPitch = 0.f;
+	float VisualBankRoll = 0.f;
+	float BarrelRollSpinDeg = 0.f;
+	bool bAnglesInitialized = false;
 
 	// Client prediction ring buffer (unacknowledged moves)
 	uint16 NextSequenceNumber = 1;

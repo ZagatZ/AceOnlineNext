@@ -37,6 +37,9 @@ public:
 	/** Consume instant repair kit (0 = Shield [Z], 1 = Energy [X], 2 = SP [V]). */
 	void TryUseRepairKit(int32 KitType);
 
+	/** Grant bonus kits & Protect Cards from PvE Boss drops. */
+	void GrantBonusLoot(int32 ExtraKits, int32 ExtraProtectCards);
+
 	UFUNCTION(BlueprintPure, Category = "Equipment|Kits")
 	float GetKitCooldownRatio() const { return KitCooldown > 0.f ? FMath::Clamp(1.f - (KitCooldownRemaining / KitCooldown), 0.f, 1.f) : 1.f; }
 

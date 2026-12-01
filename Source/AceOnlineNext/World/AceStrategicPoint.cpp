@@ -122,6 +122,14 @@ float AAceStrategicPoint::TakeDamage(float DamageAmount, FDamageEvent const& Dam
 	}
 
 	CurrentHealth = FMath::Max(0.f, CurrentHealth - DamageAmount);
+	if (AGearPawn* AttackerGear = Cast<AGearPawn>(DamageCauser))
+	{
+		AttackerGear->ClientSpawnFloatingDamage(
+			GetActorLocation() + FVector(0.f, 0.f, 650.f),
+			FMath::RoundToInt(DamageAmount),
+			EAceHitFlag::EnergyHit
+		);
+	}
 	if (CurrentHealth <= 0.f)
 	{
 		bIsDestroyed = true;

@@ -12,14 +12,16 @@ class UMaterialInstanceDynamic;
 UENUM(BlueprintType)
 enum class EProjectileKind : uint8
 {
-	StandardBullet UMETA(DisplayName = "Standard Weapon (Machine Gun / Cannon)"),
-	HomingMissile  UMETA(DisplayName = "Advanced Weapon (Lock-On Missile)")
+	StandardBullet UMETA(DisplayName = "Standard Weapon (Twin Laser / Vulcan)"),
+	HomingMissile  UMETA(DisplayName = "Advanced Weapon (Swirling Bawoo Missile)"),
+	AirBomb        UMETA(DisplayName = "B-Gear Air Bombing Carpet Explosive")
 };
 
 /**
- * Lightweight pooled projectile actor.
- * Recycled via UProjectilePoolSubsystem to eliminate Spawn/Destroy GC spikes
- * during massive 100+ player aerial battles.
+ * Lightweight pooled projectile actor with authentic AceOnline combat visuals:
+ * - Stretched glowing laser-bolt tracers for Standard Weapons
+ * - Two-phase launch-out swirl + high-G curve-in + pooled contrail smoke puffs + AoE splash for Missiles
+ * - Recycled via UProjectilePoolSubsystem for zero-GC performance in 100+ player battles
  */
 UCLASS()
 class ACEONLINENEXT_API AGearProjectile : public AActor
@@ -41,7 +43,7 @@ public:
 		float InDamage,
 		float InMaxLifeSeconds,
 		AActor* InHomingTarget = nullptr,
-		float InTurnRateDegPerSec = 180.f
+		float InTurnRateDegPerSec = 340.f
 	);
 
 	/** Deactivate and return projectile to the pool. */
@@ -70,12 +72,18 @@ protected:
 	);
 
 private:
+	void HandleImpact(AActor* DirectHitActor);
+
 	bool bActiveInPool = false;
 	EProjectileKind Kind = EProjectileKind::StandardBullet;
-	float Speed = 14000.f;
+	float Speed = 18000.f;
 	float Damage = 35.f;
 	float LifeRemaining = 0.f;
-	float HomingTurnRate = 180.f;
+	float HomingTurnRate = 340.f;
+
+	// AceOnline 2-phase swirling missile launch + contrail timer
+	float SwirlDelayRemaining = 0.f;
+	float ContrailTimer = 0.f;
 
 	UPROPERTY()
 	TObjectPtr<UMaterialInstanceDynamic> ProjectileMID;

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "Data/GearTypes.h"
 #include "AcePlayerController.generated.h"
 
 class UInputMappingContext;
@@ -14,11 +15,21 @@ struct FAceHudNotice
 	float TimeRemaining = 3.5f;
 };
 
+struct FAceFloatingDamage
+{
+	FVector WorldLocation = FVector::ZeroVector;
+	FString Text;
+	FLinearColor Color = FLinearColor::White;
+	float Scale = 1.0f;
+	float TimeRemaining = 0.95f;
+	float MaxDuration = 0.95f;
+};
+
 /**
- * PlayerController implementing authentic AceOnline cursor-follow virtual joystick steering,
- * runtime Enhanced Input bindings (4 Gears, SP skills, 6-stat RPG panel, Hangar/Enchanting,
- * Repair Kits, Formations, Landing, Mothership War, Stress Test Telemetry),
- * and local HUD flash timers (Hit Confirm, Missile Warning, Combat Feed).
+ * PlayerController implementing authentic AceOnline full-screen free mouse cursor aiming,
+ * runtime Enhanced Input bindings (double-tap A/D barrel roll, Tab targeting, 4 Gears, SP skills,
+ * 6-stat RPG panel, Hangar/Enchanting, Kits, Formations, Landing, Telemetry),
+ * floating 3D damage popups, and local SFX feedback.
  */
 UCLASS()
 class ACEONLINENEXT_API AAcePlayerController : public APlayerController
@@ -35,7 +46,7 @@ public:
 	/** Lazily constructs default runtime Enhanced Input actions if not yet built. */
 	void EnsureDefaultFlightInputs();
 
-	/** Update virtual steering cursor from mouse delta (clamped to unit steering circle). */
+	/** Update free on-screen AceOnline cursor in [-0.95, +0.95] x [-0.95, +0.95]. */
 	void AccumulateVirtualCursor(const FVector2D& MouseDelta);
 
 	UFUNCTION(BlueprintPure, Category = "AceOnline|Input")
@@ -50,11 +61,15 @@ public:
 	bool IsHangarPanelVisible() const    { return bShowHangarPanel; }
 	bool IsTelemetryPanelVisible() const { return bShowTelemetryPanel; }
 
-	// Combat feedback flashes
-	void TriggerHitConfirm()    { HitConfirmTimer = 0.22f; }
-	void TriggerMissileWarning(){ MissileWarningTimer = 1.6f; }
+	// Combat feedback flashes & SFX
+	void TriggerHitConfirm();
+	void TriggerMissileWarning();
 	bool IsHitConfirmActive() const    { return HitConfirmTimer > 0.f; }
 	bool IsMissileWarningActive() const{ return MissileWarningTimer > 0.f; }
+
+	/** Push a rising 3D-projected AceOnline floating damage popup (HIT / CRIT! / MISS). */
+	void PushFloatingDamage(const FVector& WorldPos, int32 Value, EAceHitFlag Flag);
+	const TArray<FAceFloatingDamage>& GetFloatingDamages() const { return FloatingDamages; }
 
 	/** Push a transient combat / progression notice. */
 	void PushHudNotice(const FString& InText, const FLinearColor& InColor, float Duration = 3.5f);
@@ -68,6 +83,12 @@ public:
 
 	UPROPERTY()
 	TObjectPtr<UInputAction> RuntimeRoll;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeTapLeft;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeTapRight;
 
 	UPROPERTY()
 	TObjectPtr<UInputAction> RuntimeThrottle;
@@ -86,6 +107,9 @@ public:
 
 	UPROPERTY()
 	TObjectPtr<UInputAction> RuntimeFireAdvanced;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RuntimeCycleTarget;
 
 	UPROPERTY()
 	TObjectPtr<UInputAction> RuntimeSelectBGear;
@@ -179,7 +203,7 @@ public:
 
 private:
 	FVector2D VirtualCursor = FVector2D::ZeroVector;
-	float CursorSensitivity = 0.032f;
+	float CursorSensitivity = 0.022f;
 
 	bool bShowStatPanel = false;
 	bool bShowHangarPanel = false;
@@ -189,4 +213,5 @@ private:
 	float MissileWarningTimer = 0.f;
 
 	TArray<FAceHudNotice> HudNotices;
+	TArray<FAceFloatingDamage> FloatingDamages;
 };

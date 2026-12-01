@@ -4,6 +4,7 @@
 #include "World/AceLandingPad.h"
 #include "World/AceStrategicPoint.h"
 #include "World/AceWarpGate.h"
+#include "World/AcePvEMob.h"
 #include "Core/AcePlayerController.h"
 #include "Movement/GearFlightMovementComponent.h"
 #include "Combat/GearWeaponComponent.h"
@@ -35,7 +36,6 @@ void AAceHUD::DrawHUD()
 	const float CenterX = ScreenW * 0.5f;
 	const float CenterY = ScreenH * 0.5f;
 
-	DrawReticle(CenterX, CenterY);
 	DrawMothershipBossBars(ScreenW);
 
 	APlayerController* PC = GetOwningPlayerController();
@@ -45,9 +45,12 @@ void AAceHUD::DrawHUD()
 		return;
 	}
 
-	DrawStatusBars(Gear, ScreenW, ScreenH);
-	DrawLockOnAndLead(Gear);
-	DrawRadar(Gear, ScreenW, ScreenH);
+	DrawLockOnAndWorldMarkers(Gear);
+	DrawFloatingDamages();
+	DrawCockpitArcsAndCursor(Gear, ScreenW, ScreenH);
+	DrawTopLeftPilotFrame(Gear);
+	DrawCircularRadar(Gear, ScreenW, ScreenH);
+	DrawBottomQuickbarAndXP(Gear, ScreenW, ScreenH);
 	DrawCombatNotices(ScreenW);
 	DrawStatPanel(Gear);
 	DrawHangarPanel(Gear);
@@ -60,24 +63,24 @@ void AAceHUD::DrawHUD()
 		{
 			const float Pulse = 0.5f + 0.5f * FMath::Sin(GetWorld()->GetTimeSeconds() * 18.f);
 			DrawText(
-				TEXT("!! MISSILE INCOMING — PRESS [Q] OR [E] TO BARREL ROLL !!"),
+				TEXT("!! MISSILE INCOMING — DOUBLE-TAP [A/D] OR [Q/E] TO BARREL ROLL !!"),
 				FLinearColor(1.f, 0.15f, 0.15f, 0.55f + 0.45f * Pulse),
-				CenterX - 215.f,
-				CenterY + 135.f,
+				CenterX - 245.f,
+				CenterY + 150.f,
 				nullptr,
 				1.12f
 			);
 		}
 	}
 
-	// Base Landing / Docked prompt
+	// Safe Base / Docked prompts
 	if (Gear->IsLanded())
 	{
 		DrawText(
-			TEXT("DOCKED ON BASE DECK — RAPID REPAIRING — PRESS [L] TO TAKEOFF"),
+			TEXT("DOCKED ON SAFE BASE — RAPID REPAIRING — PRESS [L] TO TAKEOFF"),
 			FLinearColor(0.3f, 1.0f, 0.55f, 1.0f),
-			CenterX - 210.f,
-			CenterY - 155.f,
+			CenterX - 215.f,
+			CenterY - 165.f,
 			nullptr,
 			1.1f
 		);
@@ -85,247 +88,334 @@ void AAceHUD::DrawHUD()
 	else if (Gear->IsNearFriendlyLandingPad())
 	{
 		DrawText(
-			TEXT("FRIENDLY BASE IN RANGE — PRESS [L] TO LAND & REPAIR"),
-			FLinearColor(0.35f, 0.9f, 1.0f, 1.0f),
-			CenterX - 180.f,
-			CenterY - 155.f,
+			TEXT("SAFE BASE IN RANGE — PRESS [L] TO LAND & REPAIR"),
+			FLinearColor(0.35f, 0.95f, 1.0f, 1.0f),
+			CenterX - 175.f,
+			CenterY - 165.f,
 			nullptr,
 			1.05f
 		);
 	}
 }
 
-void AAceHUD::DrawReticle(float CenterX, float CenterY)
+void AAceHUD::DrawArc(float CX, float CY, float Radius, float StartDeg, float EndDeg, int32 Segments, const FLinearColor& Color, float Thickness)
 {
-	// Classic AceOnline circular steering boundary
-	const float RingRadius = 115.f;
-	const int32 Segments = 32;
-	const FLinearColor RingColor(0.25f, 0.85f, 0.55f, 0.35f);
+	if (Segments <= 0) return;
 
 	for (int32 i = 0; i < Segments; ++i)
 	{
-		const float A0 = (2.f * PI * i) / Segments;
-		const float A1 = (2.f * PI * (i + 1)) / Segments;
+		const float A0 = FMath::DegreesToRadians(FMath::Lerp(StartDeg, EndDeg, static_cast<float>(i) / Segments));
+		const float A1 = FMath::DegreesToRadians(FMath::Lerp(StartDeg, EndDeg, static_cast<float>(i + 1) / Segments));
 		DrawLine(
-			CenterX + FMath::Cos(A0) * RingRadius, CenterY + FMath::Sin(A0) * RingRadius,
-			CenterX + FMath::Cos(A1) * RingRadius, CenterY + FMath::Sin(A1) * RingRadius,
-			RingColor, 1.0f
+			CX + FMath::Cos(A0) * Radius, CY + FMath::Sin(A0) * Radius,
+			CX + FMath::Cos(A1) * Radius, CY + FMath::Sin(A1) * Radius,
+			Color, Thickness
 		);
 	}
+}
 
-	// Center fixed boresight crosshair
-	const FLinearColor ReticleColor(0.2f, 1.0f, 0.45f, 0.85f);
-	const float Gap = 7.f;
-	const float Len = 12.f;
+void AAceHUD::DrawCockpitArcsAndCursor(AGearPawn* Gear, float ScreenW, float ScreenH)
+{
+	const float CX = ScreenW * 0.5f;
+	const float CY = ScreenH * 0.5f;
+	const float ArcRadius = 128.f;
 
-	DrawLine(CenterX - Gap - Len, CenterY, CenterX - Gap, CenterY, ReticleColor, 1.5f);
-	DrawLine(CenterX + Gap, CenterY, CenterX + Gap + Len, CenterY, ReticleColor, 1.5f);
-	DrawLine(CenterX, CenterY - Gap - Len, CenterX, CenterY - Gap, ReticleColor, 1.5f);
-	DrawLine(CenterX, CenterY + Gap, CenterX, CenterY + Gap + Len, ReticleColor, 1.5f);
+	float SpeedRatio = 0.f, BoostRatio = 0.f, SpeedKmh = 0.f;
+	bool bBoosting = false;
+	if (UGearFlightMovementComponent* MoveComp = Gear->FindComponentByClass<UGearFlightMovementComponent>())
+	{
+		SpeedRatio = MoveComp->GetSpeedRatio();
+		BoostRatio = MoveComp->GetBoostRatio();
+		SpeedKmh = MoveComp->GetCurrentSpeed() * 0.036f;
+		bBoosting = MoveComp->IsBoosting();
+	}
 
+	float HeatRatio = 0.f, MissileReady = 1.f;
+	bool bOverheated = false;
+	bool bHasLock = false;
+	if (UGearWeaponComponent* WeaponComp = Gear->FindComponentByClass<UGearWeaponComponent>())
+	{
+		HeatRatio = WeaponComp->GetOverheatRatio();
+		MissileReady = WeaponComp->GetMissileReadyRatio();
+		bOverheated = WeaponComp->IsOverheated();
+		bHasLock = IsValid(WeaponComp->GetLockedTarget());
+	}
+
+	const FLinearColor TrackBg(0.15f, 0.25f, 0.35f, 0.35f);
+
+	// 1. LEFT ARC: Speed / Throttle (AceOnline left cockpit bracket)
+	DrawArc(CX, CY, ArcRadius, 145.f, 215.f, 16, TrackBg, 4.f);
+	if (SpeedRatio > 0.01f)
+	{
+		const FLinearColor SpdCol = bBoosting ? FLinearColor(1.f, 0.55f, 0.12f, 0.95f) : FLinearColor(0.2f, 0.9f, 1.f, 0.9f);
+		DrawArc(CX, CY, ArcRadius, 215.f - 70.f * SpeedRatio, 215.f, 14, SpdCol, 4.5f);
+	}
+	DrawText(FString::Printf(TEXT("%.0f"), SpeedKmh), FLinearColor(0.75f, 0.95f, 1.f, 0.9f), CX - ArcRadius - 46.f, CY - 8.f, nullptr, 0.95f);
+
+	// 2. RIGHT ARC: Standard Weapon Overheat + Outer Missile Ready Arc (AceOnline right cockpit bracket)
+	DrawArc(CX, CY, ArcRadius, -35.f, 35.f, 16, TrackBg, 4.f);
+	if (HeatRatio > 0.01f)
+	{
+		const FLinearColor HeatCol = bOverheated ? FLinearColor(1.f, 0.15f, 0.15f, 1.f) : FLinearColor::LerpUsingHSV(FLinearColor(0.25f, 1.f, 0.55f, 0.9f), FLinearColor(1.f, 0.25f, 0.1f, 1.f), HeatRatio);
+		DrawArc(CX, CY, ArcRadius, 35.f - 70.f * HeatRatio, 35.f, 14, HeatCol, 4.5f);
+	}
+	DrawArc(CX, CY, ArcRadius + 9.f, -30.f, 30.f, 12, FLinearColor(0.1f, 0.2f, 0.28f, 0.3f), 3.f);
+	if (MissileReady > 0.01f)
+	{
+		const FLinearColor MslCol = (MissileReady >= 0.99f) ? FLinearColor(1.f, 0.72f, 0.15f, 0.95f) : FLinearColor(0.25f, 0.85f, 0.95f, 0.75f);
+		DrawArc(CX, CY, ArcRadius + 9.f, 30.f - 60.f * MissileReady, 30.f, 12, MslCol, 3.2f);
+	}
+	if (bOverheated)
+	{
+		DrawText(TEXT("OVERHEAT!"), FLinearColor(1.f, 0.2f, 0.2f, 1.f), CX + ArcRadius + 18.f, CY - 8.f, nullptr, 0.9f);
+	}
+
+	// 3. BOTTOM ARC: AceOnline Booster Gauge!
+	DrawArc(CX, CY, ArcRadius, 60.f, 120.f, 16, TrackBg, 4.f);
+	if (BoostRatio > 0.01f)
+	{
+		DrawArc(CX, CY, ArcRadius, 120.f - 60.f * BoostRatio, 120.f, 14, FLinearColor(1.f, 0.72f, 0.12f, 0.95f), 4.8f);
+	}
+
+	// Center fixed nose reference dot
+	DrawRect(FLinearColor(0.3f, 1.f, 0.55f, 0.65f), CX - 2.f, CY - 2.f, 4.f, 4.f);
+
+	// 4. FREE FULL-SCREEN ACEONLINE MOUSE CURSOR + HIT CONFIRM!
 	if (AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetOwningPlayerController()))
 	{
-		// Hit confirm diagonal X flash
+		const FVector2D CursorNorm = AcePC->GetVirtualCursor();
+		const float CurX = CX + CursorNorm.X * (ScreenW * 0.48f);
+		const float CurY = CY - CursorNorm.Y * (ScreenH * 0.48f);
+
+		// Subtle vector tether from nose center to free cursor
+		DrawLine(CX, CY, CurX, CurY, FLinearColor(0.35f, 0.95f, 0.65f, 0.20f), 1.0f);
+
+		// Iconic AceOnline aim reticle at cursor position (bright red when enemy locked!)
+		const FLinearColor CurCol = bHasLock ? FLinearColor(1.f, 0.22f, 0.18f, 0.98f) : FLinearColor(0.25f, 1.f, 0.55f, 0.95f);
+		const float R = bHasLock ? 15.f : 12.f;
+		DrawLine(CurX - R - 6.f, CurY, CurX - 4.f, CurY, CurCol, 1.8f);
+		DrawLine(CurX + 4.f, CurY, CurX + R + 6.f, CurY, CurCol, 1.8f);
+		DrawLine(CurX, CurY - R - 6.f, CurX, CurY - 4.f, CurCol, 1.8f);
+		DrawLine(CurX, CurY + 4.f, CurX, CurY + R + 6.f, CurCol, 1.8f);
+		DrawArc(CurX, CurY, R, 0.f, 360.f, 16, CurCol, 1.2f);
+
+		// Hit confirm diagonal X flash at cursor!
 		if (AcePC->IsHitConfirmActive())
 		{
-			const FLinearColor HitCol(1.f, 0.9f, 0.25f, 1.f);
-			DrawLine(CenterX - 16.f, CenterY - 16.f, CenterX - 6.f, CenterY - 6.f, HitCol, 2.2f);
-			DrawLine(CenterX + 6.f,  CenterY - 6.f,  CenterX + 16.f, CenterY - 16.f, HitCol, 2.2f);
-			DrawLine(CenterX - 16.f, CenterY + 16.f, CenterX - 6.f, CenterY + 6.f, HitCol, 2.2f);
-			DrawLine(CenterX + 6.f,  CenterY + 6.f,  CenterX + 16.f, CenterY + 16.f, HitCol, 2.2f);
+			const FLinearColor HitCol(1.f, 0.92f, 0.25f, 1.f);
+			DrawLine(CurX - 18.f, CurY - 18.f, CurX - 7.f, CurY - 7.f, HitCol, 2.4f);
+			DrawLine(CurX + 7.f,  CurY - 7.f,  CurX + 18.f, CurY - 18.f, HitCol, 2.4f);
+			DrawLine(CurX - 18.f, CurY + 18.f, CurX - 7.f, CurY + 7.f, HitCol, 2.4f);
+			DrawLine(CurX + 7.f,  CurY + 7.f,  CurX + 18.f, CurY + 18.f, HitCol, 2.4f);
 		}
+	}
+}
 
-		// Virtual AceOnline steering cursor inside the ring
-		const FVector2D Cursor = AcePC->GetVirtualCursor();
-		const float CurX = CenterX + Cursor.X * RingRadius;
-		const float CurY = CenterY - Cursor.Y * RingRadius;
-		const FLinearColor CursorColor(0.95f, 1.0f, 0.35f, 0.95f);
+void AAceHUD::DrawTopLeftPilotFrame(AGearPawn* Gear)
+{
+	const float X = 20.f;
+	const float Y = 16.f;
+	const float PanelW = 315.f;
+	const float PanelH = 112.f;
 
-		DrawLine(CenterX, CenterY, CurX, CurY, FLinearColor(0.95f, 1.0f, 0.35f, 0.35f), 1.0f);
-		DrawLine(CurX - 6.f, CurY - 6.f, CurX + 6.f, CurY + 6.f, CursorColor, 1.8f);
-		DrawLine(CurX - 6.f, CurY + 6.f, CurX + 6.f, CurY - 6.f, CursorColor, 1.8f);
+	DrawRect(FLinearColor(0.03f, 0.06f, 0.11f, 0.82f), X, Y, PanelW, PanelH);
+	DrawLine(X, Y, X + PanelW, Y, AceGearPresets::GetFactionColor(Gear->GetFaction()), 2.0f);
+
+	const FAceProgressionState& Prog = Gear->GetProgression();
+	const FString FactionStr = (Gear->GetFaction() == EFactionType::BCU) ? TEXT("BCU")
+		: (Gear->GetFaction() == EFactionType::ANI ? TEXT("ANI") : TEXT("NEUTRAL"));
+	const FString GearName = AceGearPresets::GetGearShortName(Gear->GetGearType());
+	FString Flags;
+	if (Gear->IsInSiegeMode()) Flags += TEXT(" [SIEGE]");
+	if (Gear->IsFrenzyActive()) Flags += TEXT(" [FRENZY]");
+
+	DrawText(
+		FString::Printf(TEXT("[%s] Lv.%d %s%s"), *FactionStr, Prog.Level, *GearName, *Flags),
+		FLinearColor(0.95f, 0.98f, 1.f, 1.f),
+		X + 10.f, Y + 6.f, nullptr, 1.0f
+	);
+
+	auto DrawVitalBar = [&](float RowY, float Ratio, const FLinearColor& Fill, const FString& Label)
+	{
+		const float BW = 185.f;
+		const float BH = 13.f;
+		DrawRect(FLinearColor(0.06f, 0.09f, 0.14f, 0.9f), X + 10.f, RowY, BW, BH);
+		DrawRect(Fill, X + 12.f, RowY + 2.f, (BW - 4.f) * FMath::Clamp(Ratio, 0.f, 1.f), BH - 4.f);
+		DrawText(Label, FLinearColor::White, X + BW + 18.f, RowY - 1.f, nullptr, 0.85f);
+	};
+
+	// Authentic AceOnline Top-Left bars: Energy (Green), Shield (Blue), SP (Purple)
+	DrawVitalBar(Y + 28.f, Gear->GetEnergyRatio(), FLinearColor(0.22f, 0.92f, 0.35f, 0.95f), FString::Printf(TEXT("ENG %.0f/%.0f"), Gear->GetCurrentEnergy(), Gear->GetEffectiveMaxEnergy()));
+	DrawVitalBar(Y + 46.f, Gear->GetShieldRatio(), FLinearColor(0.18f, 0.68f, 1.0f, 0.95f),  FString::Printf(TEXT("SHD %.0f/%.0f"), Gear->GetCurrentShield(), Gear->GetEffectiveMaxShield()));
+	DrawVitalBar(Y + 64.f, Gear->GetSPRatio(),     FLinearColor(0.76f, 0.35f, 1.0f, 0.95f),  FString::Printf(TEXT("SP  %.0f/%.0f"), Gear->GetCurrentSP(), Gear->GetEffectiveMaxSP()));
+
+	DrawText(
+		FString::Printf(TEXT("SPI: %d   |   K/D: %d/%d   |   %s"), Prog.SPI, Prog.Kills, Prog.Deaths, *AceEquipmentHelpers::GetFormationName(Gear->GetActiveFormation())),
+		FLinearColor(1.f, 0.88f, 0.3f, 0.95f),
+		X + 10.f, Y + 86.f, nullptr, 0.86f
+	);
+
+	float ExtraY = Y + PanelH + 6.f;
+	if (Gear->IsInSafeZone())
+	{
+		DrawText(TEXT("SAFE ZONE — DAMAGE IMMUNE"), FLinearColor(0.3f, 1.f, 0.65f, 1.f), X + 4.f, ExtraY, nullptr, 0.92f);
+		ExtraY += 18.f;
+	}
+	if (Prog.UnspentStatPoints > 0)
+	{
+		DrawText(FString::Printf(TEXT("[K] %d UNSPENT STAT POINTS!"), Prog.UnspentStatPoints), FLinearColor(0.4f, 1.f, 0.45f, 1.f), X + 4.f, ExtraY, nullptr, 0.92f);
 	}
 }
 
 void AAceHUD::DrawMothershipBossBars(float ScreenW)
 {
 	AAceGameState* GS = GetWorld() ? GetWorld()->GetGameState<AAceGameState>() : nullptr;
-	if (!GS)
-	{
-		return;
-	}
+	if (!GS) return;
 
 	const float CenterX = ScreenW * 0.5f;
 	const FString ScoreStr = FString::Printf(TEXT("NATION WAR   |   BCU: %d   vs   ANI: %d"), GS->BCUScore, GS->ANIScore);
-	DrawText(ScoreStr, FLinearColor::White, CenterX - 135.f, 12.f, nullptr, 1.15f);
+	DrawText(ScoreStr, FLinearColor::White, CenterX - 135.f, 10.f, nullptr, 1.08f);
 
 	auto DrawShipBar = [&](AAceMothership* Ship, float X, const FString& Title, const FLinearColor& Accent)
 	{
-		const float W = 210.f;
-		const float Y = 36.f;
-		DrawRect(FLinearColor(0.04f, 0.06f, 0.09f, 0.78f), X, Y, W, 34.f);
+		const float W = 200.f;
+		const float Y = 32.f;
+		DrawRect(FLinearColor(0.04f, 0.06f, 0.09f, 0.78f), X, Y, W, 32.f);
 
 		if (IsValid(Ship) && !Ship->IsDestroyed())
 		{
-			DrawText(Title, Accent, X + 6.f, Y + 2.f, nullptr, 0.85f);
-			DrawRect(FLinearColor(0.2f, 0.7f, 1.f, 0.95f), X + 6.f, Y + 17.f, (W - 12.f) * Ship->GetShieldRatio(), 5.f);
-			DrawRect(Accent, X + 6.f, Y + 24.f, (W - 12.f) * Ship->GetEnergyRatio(), 6.f);
+			DrawText(Title, Accent, X + 6.f, Y + 2.f, nullptr, 0.82f);
+			DrawRect(FLinearColor(0.2f, 0.7f, 1.f, 0.95f), X + 6.f, Y + 16.f, (W - 12.f) * Ship->GetShieldRatio(), 5.f);
+			DrawRect(Accent, X + 6.f, Y + 23.f, (W - 12.f) * Ship->GetEnergyRatio(), 5.f);
 		}
 		else
 		{
-			DrawText(Title + TEXT(" — DESTROYED"), FLinearColor(0.6f, 0.6f, 0.6f, 0.9f), X + 6.f, Y + 10.f, nullptr, 0.85f);
+			DrawText(Title + TEXT(" — DESTROYED"), FLinearColor(0.6f, 0.6f, 0.6f, 0.9f), X + 6.f, Y + 9.f, nullptr, 0.82f);
 		}
 	};
 
-	DrawShipBar(GS->BCUMothership, CenterX - 230.f, TEXT("BCU MOTHERSHIP"), FLinearColor(0.25f, 0.7f, 1.f, 1.f));
-	DrawShipBar(GS->ANIMothership, CenterX + 20.f,  TEXT("ANI MOTHERSHIP"), FLinearColor(1.f, 0.35f, 0.25f, 1.f));
+	DrawShipBar(GS->BCUMothership, CenterX - 215.f, TEXT("BCU MOTHERSHIP"), FLinearColor(0.25f, 0.7f, 1.f, 1.f));
+	DrawShipBar(GS->ANIMothership, CenterX + 15.f,  TEXT("ANI MOTHERSHIP"), FLinearColor(1.f, 0.35f, 0.25f, 1.f));
 
 	if (!GS->bMothershipWarActive && GS->LastWinningFaction != EFactionType::Neutral)
 	{
 		const FString Winner = (GS->LastWinningFaction == EFactionType::BCU) ? TEXT("BCU") : TEXT("ANI");
 		DrawText(
-			FString::Printf(TEXT("%s NATION WAR VICTORY!  Press [M] to launch a new Mothership War"), *Winner),
+			FString::Printf(TEXT("%s NATION WAR VICTORY! Press [M] for New War"), *Winner),
 			FLinearColor(1.f, 0.88f, 0.2f, 1.f),
-			CenterX - 220.f,
-			76.f,
-			nullptr,
-			1.05f
+			CenterX - 180.f, 68.f, nullptr, 1.0f
 		);
 	}
 }
 
-void AAceHUD::DrawStatusBars(AGearPawn* Gear, float ScreenW, float ScreenH)
+void AAceHUD::DrawBottomQuickbarAndXP(AGearPawn* Gear, float ScreenW, float ScreenH)
 {
-	const float BarW = 220.f;
-	const float BarH = 13.f;
-	const float BaseX = 28.f;
-	const float BaseY = ScreenH - 210.f;
-
 	const FAceProgressionState& Prog = Gear->GetProgression();
-	const float EnergyRatio = FMath::Clamp(Gear->GetEnergyRatio(), 0.f, 1.f);
-	const float ShieldRatio = FMath::Clamp(Gear->GetShieldRatio(), 0.f, 1.f);
-	const float SPRatio = FMath::Clamp(Gear->GetSPRatio(), 0.f, 1.f);
-	const float XPRatio = Prog.XPToNextLevel > 0 ? FMath::Clamp(static_cast<float>(Prog.CurrentXP) / Prog.XPToNextLevel, 0.f, 1.f) : 0.f;
+	const FAceLoadoutState Loadout = Gear->GetEquipmentComponent() ? Gear->GetEquipmentComponent()->GetLoadout() : FAceLoadoutState();
 
-	float BoostRatio = 0.f;
-	float SpeedKmh = 0.f;
-	if (UGearFlightMovementComponent* MoveComp = Gear->FindComponentByClass<UGearFlightMovementComponent>())
+	// Classic AceOnline Bottom-Center Skill & Kit Quickbar
+	const float BarW = 790.f;
+	const float BarH = 44.f;
+	const float StartX = (ScreenW - BarW) * 0.5f;
+	const float StartY = ScreenH - BarH - 18.f;
+
+	DrawRect(FLinearColor(0.03f, 0.05f, 0.09f, 0.84f), StartX, StartY, BarW, BarH);
+	DrawLine(StartX, StartY, StartX + BarW, StartY, FLinearColor(0.25f, 0.65f, 0.9f, 0.65f), 1.5f);
+
+	FString Skill1Label = TEXT("AIR BOMB");
+	switch (Gear->GetGearType())
 	{
-		BoostRatio = FMath::Clamp(MoveComp->GetBoostRatio(), 0.f, 1.f);
-		SpeedKmh = MoveComp->GetCurrentSpeed() * 0.036f;
+	case EGearType::IGear: Skill1Label = TEXT("FRENZY"); break;
+	case EGearType::AGear: Skill1Label = TEXT("SIEGE"); break;
+	case EGearType::MGear: Skill1Label = TEXT("REPAIR+"); break;
+	default: break;
 	}
 
-	float HeatRatio = 0.f;
-	float MissileReady = 1.f;
-	bool bOverheated = false;
-	if (UGearWeaponComponent* WeaponComp = Gear->FindComponentByClass<UGearWeaponComponent>())
-	{
-		HeatRatio = WeaponComp->GetOverheatRatio();
-		MissileReady = WeaponComp->GetMissileReadyRatio();
-		bOverheated = WeaponComp->IsOverheated();
-	}
-
-	auto DrawBar = [&](float X, float Y, float W, float Ratio, const FLinearColor& FillColor, const FString& Label)
-	{
-		DrawRect(FLinearColor(0.05f, 0.07f, 0.1f, 0.78f), X, Y, W, BarH);
-		DrawRect(FillColor, X + 2.f, Y + 2.f, (W - 4.f) * FMath::Clamp(Ratio, 0.f, 1.f), BarH - 4.f);
-		DrawText(Label, FLinearColor::White, X + W + 8.f, Y - 1.f, nullptr, 0.95f);
+	const TArray<FString> Slots = {
+		FString::Printf(TEXT("[F1] %s"), *Skill1Label),
+		TEXT("[F2] BOOST"),
+		TEXT("[F3] SHD+"),
+		FString::Printf(TEXT("[Z] SHD:%d"), Loadout.ShieldKits),
+		FString::Printf(TEXT("[X] ENG:%d"), Loadout.EnergyKits),
+		FString::Printf(TEXT("[V] SP:%d"),  Loadout.SPKits),
+		TEXT("[G] FORM"),
+		TEXT("[H] HANGAR"),
+		TEXT("[K] STATS"),
+		TEXT("[Tab] LOCK")
 	};
 
-	DrawBar(BaseX, BaseY,        BarW, ShieldRatio, FLinearColor(0.15f, 0.65f, 1.0f, 0.95f), FString::Printf(TEXT("SHIELD %.0f/%.0f"), Gear->GetCurrentShield(), Gear->GetEffectiveMaxShield()));
-	DrawBar(BaseX, BaseY + 19.f, BarW, EnergyRatio, FLinearColor(0.25f, 0.95f, 0.35f, 0.95f), FString::Printf(TEXT("ENERGY %.0f/%.0f"), Gear->GetCurrentEnergy(), Gear->GetEffectiveMaxEnergy()));
-	DrawBar(BaseX, BaseY + 38.f, BarW, SPRatio,     FLinearColor(0.75f, 0.35f, 1.0f, 0.95f), FString::Printf(TEXT("SP     %.0f/%.0f"), Gear->GetCurrentSP(), Gear->GetEffectiveMaxSP()));
-	DrawBar(BaseX, BaseY + 57.f, BarW, BoostRatio,  FLinearColor(1.0f, 0.65f, 0.15f, 0.95f), FString::Printf(TEXT("BOOST  %.0f%%"), BoostRatio * 100.f));
-	DrawBar(BaseX, BaseY + 76.f, BarW, XPRatio,     FLinearColor(0.95f, 0.85f, 0.2f, 0.95f), FString::Printf(TEXT("LV.%d  XP %d/%d"), Prog.Level, Prog.CurrentXP, Prog.XPToNextLevel));
-
-	// Right-side weapon gauges, SPI, Kits & Enchant quick badge
-	const float RightX = ScreenW - 330.f;
-	const FLinearColor HeatColor = bOverheated ? FLinearColor(1.f, 0.15f, 0.15f, 1.f) : FLinearColor(1.f, 0.85f, 0.2f, 0.95f);
-	DrawBar(RightX, BaseY + 19.f, 175.f, HeatRatio, HeatColor, bOverheated ? TEXT("OVERHEAT!") : TEXT("STD HEAT"));
-	DrawBar(RightX, BaseY + 38.f, 175.f, MissileReady, FLinearColor(0.2f, 0.9f, 0.9f, 0.95f), TEXT("MISSILE"));
-
-	if (UGearEquipmentComponent* Equip = Gear->GetEquipmentComponent())
+	const float SlotW = BarW / Slots.Num();
+	for (int32 i = 0; i < Slots.Num(); ++i)
 	{
-		const FAceLoadoutState& L = Equip->GetLoadout();
-		DrawText(
-			FString::Printf(TEXT("KITS: [Z]SHD:%d  [X]ENG:%d  [V]SP:%d  |  PROT:%d"), L.ShieldKits, L.EnergyKits, L.SPKits, L.ProtectCards),
-			FLinearColor(0.7f, 0.95f, 1.f, 0.95f),
-			RightX, BaseY + 60.f, nullptr, 0.9f
-		);
+		const float SX = StartX + i * SlotW;
+		if (i > 0) DrawLine(SX, StartY + 4.f, SX, StartY + BarH - 4.f, FLinearColor(0.2f, 0.35f, 0.5f, 0.45f), 1.f);
+		DrawText(Slots[i], FLinearColor(0.88f, 0.96f, 1.f, 0.95f), SX + 5.f, StartY + 14.f, nullptr, 0.80f);
 	}
 
+	// Quick controls reminder above bottom bar
 	DrawText(
-		FString::Printf(TEXT("SPI: %d   |   K/D: %d/%d"), Prog.SPI, Prog.Kills, Prog.Deaths),
-		FLinearColor(1.f, 0.9f, 0.35f, 0.95f),
-		RightX, BaseY + 80.f, nullptr, 1.0f
+		TEXT("[1-4] B/I/A/M-Gear  |  [W/S] Speed  |  [A/D] Bank (x2 Roll)  |  [Space] Boost  |  [LMB] Auto-Track Laser  |  [RMB] Bawoo Missiles  |  [F4] Perf  |  [P/+F9] Bots"),
+		FLinearColor(0.75f, 0.88f, 0.98f, 0.82f),
+		StartX - 35.f, StartY - 18.f, nullptr, 0.82f
 	);
 
-	if (Prog.UnspentStatPoints > 0)
+	// Full-width AceOnline gold XP strip along the very bottom edge
+	const float XPRatio = Prog.XPToNextLevel > 0 ? FMath::Clamp(static_cast<float>(Prog.CurrentXP) / Prog.XPToNextLevel, 0.f, 1.f) : 0.f;
+	DrawRect(FLinearColor(0.05f, 0.06f, 0.09f, 0.92f), 0.f, ScreenH - 12.f, ScreenW, 12.f);
+	DrawRect(FLinearColor(0.95f, 0.78f, 0.15f, 0.95f), 0.f, ScreenH - 10.f, ScreenW * XPRatio, 8.f);
+	DrawText(
+		FString::Printf(TEXT("EXP %.1f%% (%d / %d)"), XPRatio * 100.f, Prog.CurrentXP, Prog.XPToNextLevel),
+		FLinearColor::White,
+		ScreenW * 0.5f - 65.f, ScreenH - 13.f, nullptr, 0.75f
+	);
+}
+
+void AAceHUD::DrawFloatingDamages()
+{
+	AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetOwningPlayerController());
+	if (!AcePC) return;
+
+	for (const FAceFloatingDamage& Dmg : AcePC->GetFloatingDamages())
 	{
-		DrawText(
-			FString::Printf(TEXT("[K] %d UNSPENT STAT POINTS!"), Prog.UnspentStatPoints),
-			FLinearColor(0.35f, 1.f, 0.5f, 1.f),
-			RightX, BaseY + 100.f, nullptr, 1.0f
-		);
+		const FVector ScreenPos = Project(Dmg.WorldLocation);
+		if (ScreenPos.Z <= 0.f) continue;
+
+		const float Alpha = FMath::Clamp(Dmg.TimeRemaining / FMath::Max(0.1f, Dmg.MaxDuration), 0.f, 1.f);
+		FLinearColor Col = Dmg.Color;
+		Col.A = Alpha;
+
+		// Subtle black drop shadow + bright AceOnline combat number
+		DrawText(Dmg.Text, FLinearColor(0.f, 0.f, 0.f, Alpha * 0.85f), ScreenPos.X - 18.f + 1.5f, ScreenPos.Y + 1.5f, nullptr, Dmg.Scale);
+		DrawText(Dmg.Text, Col, ScreenPos.X - 18.f, ScreenPos.Y, nullptr, Dmg.Scale);
 	}
-
-	const FString FactionStr = (Gear->GetFaction() == EFactionType::BCU) ? TEXT("BCU")
-		: (Gear->GetFaction() == EFactionType::ANI ? TEXT("ANI") : TEXT("NEUTRAL"));
-	const FString GearName = AceGearPresets::GetGearShortName(Gear->GetGearType());
-	const FString FormName = AceEquipmentHelpers::GetFormationName(Gear->GetActiveFormation());
-	FString StatusFlags;
-	if (Gear->IsInSiegeMode()) StatusFlags += TEXT(" [SIEGE]");
-	if (Gear->IsFrenzyActive()) StatusFlags += TEXT(" [FRENZY]");
-	if (Gear->IsLanded()) StatusFlags += TEXT(" [LANDED]");
-
-	DrawText(
-		FString::Printf(TEXT("[%s] %s%s  |  SPEED: %.0f km/h  |  FORM: %s"), *FactionStr, *GearName, *StatusFlags, SpeedKmh, *FormName),
-		FLinearColor(0.95f, 0.98f, 1.0f, 0.95f),
-		BaseX, BaseY + 106.f, nullptr, 1.0f
-	);
-
-	// Bottom MMO hotbar
-	DrawText(
-		TEXT("[1-4]Gear [F1-F3]Skills [Z/X/V]Kits [G]Form [K]Stats [H]Hangar/Enchant [L]Land [C]Cam [F4]Perf [P]+6 [F9]+20 Bots [M]New War"),
-		FLinearColor(0.8f, 0.9f, 1.0f, 0.88f),
-		BaseX, ScreenH - 26.f, nullptr, 0.88f
-	);
 }
 
 void AAceHUD::DrawStatPanel(AGearPawn* Gear)
 {
 	AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetOwningPlayerController());
-	if (!AcePC || !AcePC->IsStatPanelVisible())
-	{
-		return;
-	}
+	if (!AcePC || !AcePC->IsStatPanelVisible()) return;
 
 	const FAceProgressionState& Prog = Gear->GetProgression();
-	const float X = 28.f;
-	const float Y = 115.f;
+	const float X = 20.f;
+	const float Y = 165.f;
 	const float W = 325.f;
 	const float H = 215.f;
 
 	DrawRect(FLinearColor(0.03f, 0.06f, 0.1f, 0.88f), X, Y, W, H);
 	DrawLine(X, Y, X + W, Y, FLinearColor(0.25f, 0.8f, 1.f, 0.85f), 1.5f);
 
-	DrawText(
-		FString::Printf(TEXT("GEAR STATS (Lv.%d)  —  Free Pts: %d"), Prog.Level, Prog.UnspentStatPoints),
-		FLinearColor(0.35f, 0.95f, 1.f, 1.f),
-		X + 10.f, Y + 8.f, nullptr, 1.0f
-	);
+	DrawText(FString::Printf(TEXT("GEAR STATS (Lv.%d)  —  Free Pts: %d"), Prog.Level, Prog.UnspentStatPoints), FLinearColor(0.35f, 0.95f, 1.f, 1.f), X + 10.f, Y + 8.f, nullptr, 1.0f);
 
 	const float RowY = Y + 34.f;
 	const float Step = 24.f;
 	const FLinearColor StatColor(0.92f, 0.96f, 1.f, 0.95f);
 
-	DrawText(FString::Printf(TEXT("[5] ATTACK : %3d  (+%.0f%% Weapon Dmg)"),    Prog.Attack,  (Prog.GetAttackMultiplier() - 1.f) * 100.f), StatColor, X + 12.f, RowY + Step * 0, nullptr, 0.92f);
-	DrawText(FString::Printf(TEXT("[6] DEFENSE: %3d  (-%.0f%% Dmg Taken)"),     Prog.Defense, Prog.GetDefenseMitigation() * 100.f),          StatColor, X + 12.f, RowY + Step * 1, nullptr, 0.92f);
-	DrawText(FString::Printf(TEXT("[7] FUEL   : %3d  (+%.0f Max Boost)"),       Prog.Fuel,    Prog.GetBoostBonus()),                         StatColor, X + 12.f, RowY + Step * 2, nullptr, 0.92f);
-	DrawText(FString::Printf(TEXT("[8] SPIRIT : %3d  (+%.0f Max SP)"),          Prog.Spirit,  Prog.GetSPBonus()),                            StatColor, X + 12.f, RowY + Step * 3, nullptr, 0.92f);
-	DrawText(FString::Printf(TEXT("[9] AGILITY: %3d  (%.0f%% Evade Chance)"),   Prog.Agility, Prog.GetEvasionChance() * 100.f),              StatColor, X + 12.f, RowY + Step * 4, nullptr, 0.92f);
-	DrawText(FString::Printf(TEXT("[0] SHIELD : %3d  (+%.0f Max Shield)"),      Prog.Shield,  Prog.GetShieldBonus()),                        StatColor, X + 12.f, RowY + Step * 5, nullptr, 0.92f);
-
+	DrawText(FString::Printf(TEXT("[5] ATTACK : %3d  (+%.0f%% Weapon Dmg)"),  Prog.Attack,  (Prog.GetAttackMultiplier() - 1.f) * 100.f), StatColor, X + 12.f, RowY + Step * 0, nullptr, 0.92f);
+	DrawText(FString::Printf(TEXT("[6] DEFENSE: %3d  (-%.0f%% Dmg Taken)"),   Prog.Defense, Prog.GetDefenseMitigation() * 100.f),          StatColor, X + 12.f, RowY + Step * 1, nullptr, 0.92f);
+	DrawText(FString::Printf(TEXT("[7] FUEL   : %3d  (+%.0f Max Boost)"),     Prog.Fuel,    Prog.GetBoostBonus()),                         StatColor, X + 12.f, RowY + Step * 2, nullptr, 0.92f);
+	DrawText(FString::Printf(TEXT("[8] SPIRIT : %3d  (+%.0f Max SP)"),        Prog.Spirit,  Prog.GetSPBonus()),                            StatColor, X + 12.f, RowY + Step * 3, nullptr, 0.92f);
+	DrawText(FString::Printf(TEXT("[9] AGILITY: %3d  (%.0f%% Evade Chance)"), Prog.Agility, Prog.GetEvasionChance() * 100.f),              StatColor, X + 12.f, RowY + Step * 4, nullptr, 0.92f);
+	DrawText(FString::Printf(TEXT("[0] SHIELD : %3d  (+%.0f Max Shield)"),    Prog.Shield,  Prog.GetShieldBonus()),                        StatColor, X + 12.f, RowY + Step * 5, nullptr, 0.92f);
 	DrawText(TEXT("Press [5]-[0] to invest points  |  [K] Close"), FLinearColor(0.75f, 0.85f, 0.95f, 0.85f), X + 12.f, Y + H - 24.f, nullptr, 0.85f);
 }
 
@@ -333,27 +423,20 @@ void AAceHUD::DrawHangarPanel(AGearPawn* Gear)
 {
 	AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetOwningPlayerController());
 	UGearEquipmentComponent* Equip = Gear->GetEquipmentComponent();
-	if (!AcePC || !AcePC->IsHangarPanelVisible() || !Equip)
-	{
-		return;
-	}
+	if (!AcePC || !AcePC->IsHangarPanelVisible() || !Equip) return;
 
 	const FAceLoadoutState& L = Equip->GetLoadout();
 	const FAceProgressionState& Prog = Gear->GetProgression();
 
-	const float X = 28.f;
-	const float Y = 115.f;
-	const float W = 455.f;
+	const float X = 20.f;
+	const float Y = 165.f;
+	const float W = 460.f;
 	const float H = 248.f;
 
 	DrawRect(FLinearColor(0.04f, 0.05f, 0.1f, 0.90f), X, Y, W, H);
 	DrawLine(X, Y, X + W, Y, FLinearColor(1.f, 0.72f, 0.2f, 0.9f), 1.5f);
 
-	DrawText(
-		FString::Printf(TEXT("HANGAR FACTORY & ENCHANT (+15)  |  SPI: %d  |  Protect Cards: %d"), Prog.SPI, L.ProtectCards),
-		FLinearColor(1.f, 0.82f, 0.25f, 1.f),
-		X + 10.f, Y + 8.f, nullptr, 0.95f
-	);
+	DrawText(FString::Printf(TEXT("HANGAR FACTORY & ENCHANT (+15)  |  SPI: %d  |  Protect Cards: %d"), Prog.SPI, L.ProtectCards), FLinearColor(1.f, 0.82f, 0.25f, 1.f), X + 10.f, Y + 8.f, nullptr, 0.95f);
 
 	const FString StdTitle = AceEquipmentHelpers::FormatWeaponTitle(TEXT("Vulcan"), L.StandardEnchant, L.StandardPrefix, L.StandardSuffix);
 	const FString AdvTitle = AceEquipmentHelpers::FormatWeaponTitle(TEXT("Bawoo"),  L.AdvancedEnchant, L.AdvancedPrefix, L.AdvancedSuffix);
@@ -362,43 +445,21 @@ void AAceHUD::DrawHangarPanel(AGearPawn* Gear)
 	const float RowY = Y + 36.f;
 	const float Step = 32.f;
 
-	DrawText(
-		FString::Printf(TEXT("[F5] STD: %s  (Next: %d SPI | %.0f%%)"), *StdTitle, AceEquipmentHelpers::GetEnchantSPICost(L.StandardEnchant), AceEquipmentHelpers::GetEnchantSuccessChance(L.StandardEnchant) * 100.f),
-		FLinearColor(0.55f, 0.95f, 1.f, 1.f), X + 12.f, RowY + Step * 0, nullptr, 0.88f
-	);
-	DrawText(
-		FString::Printf(TEXT("[F6] ADV: %s  (Next: %d SPI | %.0f%%)"), *AdvTitle, AceEquipmentHelpers::GetEnchantSPICost(L.AdvancedEnchant), AceEquipmentHelpers::GetEnchantSuccessChance(L.AdvancedEnchant) * 100.f),
-		FLinearColor(1.f, 0.65f, 0.35f, 1.f), X + 12.f, RowY + Step * 1, nullptr, 0.88f
-	);
-	DrawText(
-		FString::Printf(TEXT("[F7] ARM: %s  (Next: %d SPI | %.0f%%)"), *ArmTitle, AceEquipmentHelpers::GetEnchantSPICost(L.ArmorEnchant), AceEquipmentHelpers::GetEnchantSuccessChance(L.ArmorEnchant) * 100.f),
-		FLinearColor(0.45f, 1.f, 0.65f, 1.f), X + 12.f, RowY + Step * 2, nullptr, 0.88f
-	);
-	DrawText(
-		TEXT("[F8] GAMBLE CARD (300 SPI): Reroll Prefix & Suffix (Hyper / Vanguard / of Salvo / of Cooling)"),
-		FLinearColor(0.88f, 0.55f, 1.f, 1.f), X + 12.f, RowY + Step * 3, nullptr, 0.86f
-	);
-	DrawText(
-		TEXT("[B]  SUPPLY BUNDLE (600 SPI): +5 Shield/Energy/SP Kits & +1 Enchant Protect Card"),
-		FLinearColor(0.35f, 0.95f, 0.95f, 1.f), X + 12.f, RowY + Step * 4, nullptr, 0.86f
-	);
-	DrawText(
-		TEXT("Safe up to +5. Above +5 failure drops to +5 unless a Protect Card is held!  |  [H] Close"),
-		FLinearColor(0.85f, 0.85f, 0.85f, 0.85f), X + 12.f, Y + H - 26.f, nullptr, 0.82f
-	);
+	DrawText(FString::Printf(TEXT("[F5] STD: %s  (Next: %d SPI | %.0f%%)"), *StdTitle, AceEquipmentHelpers::GetEnchantSPICost(L.StandardEnchant), AceEquipmentHelpers::GetEnchantSuccessChance(L.StandardEnchant) * 100.f), FLinearColor(0.55f, 0.95f, 1.f, 1.f), X + 12.f, RowY + Step * 0, nullptr, 0.88f);
+	DrawText(FString::Printf(TEXT("[F6] ADV: %s  (Next: %d SPI | %.0f%%)"), *AdvTitle, AceEquipmentHelpers::GetEnchantSPICost(L.AdvancedEnchant), AceEquipmentHelpers::GetEnchantSuccessChance(L.AdvancedEnchant) * 100.f), FLinearColor(1.f, 0.65f, 0.35f, 1.f), X + 12.f, RowY + Step * 1, nullptr, 0.88f);
+	DrawText(FString::Printf(TEXT("[F7] ARM: %s  (Next: %d SPI | %.0f%%)"), *ArmTitle, AceEquipmentHelpers::GetEnchantSPICost(L.ArmorEnchant), AceEquipmentHelpers::GetEnchantSuccessChance(L.ArmorEnchant) * 100.f), FLinearColor(0.45f, 1.f, 0.65f, 1.f), X + 12.f, RowY + Step * 2, nullptr, 0.88f);
+	DrawText(TEXT("[F8] GAMBLE CARD (300 SPI): Reroll Prefix & Suffix (Hyper / Vanguard / of Salvo / of Cooling)"), FLinearColor(0.88f, 0.55f, 1.f, 1.f), X + 12.f, RowY + Step * 3, nullptr, 0.86f);
+	DrawText(TEXT("[B]  SUPPLY BUNDLE (600 SPI): +5 Shield/Energy/SP Kits & +1 Enchant Protect Card"), FLinearColor(0.35f, 0.95f, 0.95f, 1.f), X + 12.f, RowY + Step * 4, nullptr, 0.86f);
+	DrawText(TEXT("Safe up to +5. Above +5 failure drops to +5 unless a Protect Card is held!  |  [H] Close"), FLinearColor(0.85f, 0.85f, 0.85f, 0.85f), X + 12.f, Y + H - 26.f, nullptr, 0.82f);
 }
 
 void AAceHUD::DrawTelemetryPanel(float ScreenW)
 {
 	AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetOwningPlayerController());
 	UWorld* World = GetWorld();
-	if (!AcePC || !AcePC->IsTelemetryPanelVisible() || !World)
-	{
-		return;
-	}
+	if (!AcePC || !AcePC->IsTelemetryPanelVisible() || !World) return;
 
-	int32 TotalGears = 0;
-	int32 AliveGears = 0;
+	int32 TotalGears = 0, AliveGears = 0;
 	for (TActorIterator<AGearPawn> It(World); It; ++It)
 	{
 		++TotalGears;
@@ -421,14 +482,12 @@ void AAceHUD::DrawTelemetryPanel(float ScreenW)
 
 	const float FPS = (SmoothedFrameTime > 0.f) ? (1.f / SmoothedFrameTime) : 0.f;
 	const float FrameMs = SmoothedFrameTime * 1000.f;
-
 	const FString NetStr = (World->GetNetMode() == NM_Client) ? TEXT("Client (Iris)")
 		: (World->GetNetMode() == NM_ListenServer ? TEXT("ListenServer (Iris)") : TEXT("Standalone"));
 
-	const float W = 285.f;
-	const float H = 148.f;
-	const float X = ScreenW - W - 24.f;
-	const float Y = 215.f;
+	const float W = 285.f, H = 148.f;
+	const float X = ScreenW - W - 20.f;
+	const float Y = 225.f;
 
 	DrawRect(FLinearColor(0.02f, 0.05f, 0.08f, 0.86f), X, Y, W, H);
 	DrawLine(X, Y, X + W, Y, FLinearColor(0.2f, 1.f, 0.55f, 0.9f), 1.5f);
@@ -444,32 +503,37 @@ void AAceHUD::DrawTelemetryPanel(float ScreenW)
 void AAceHUD::DrawCombatNotices(float ScreenW)
 {
 	AAcePlayerController* AcePC = Cast<AAcePlayerController>(GetOwningPlayerController());
-	if (!AcePC)
-	{
-		return;
-	}
+	if (!AcePC) return;
 
 	const TArray<FAceHudNotice>& Notices = AcePC->GetHudNotices();
-	float Y = AcePC->IsTelemetryPanelVisible() ? 380.f : 215.f;
+	float Y = AcePC->IsTelemetryPanelVisible() ? 390.f : 230.f;
 	for (const FAceHudNotice& Notice : Notices)
 	{
 		const float Alpha = FMath::Clamp(Notice.TimeRemaining, 0.f, 1.f);
 		FLinearColor Col = Notice.Color;
 		Col.A = Alpha;
-		DrawText(Notice.Text, Col, ScreenW - 445.f, Y, nullptr, 0.92f);
+		DrawText(Notice.Text, Col, ScreenW - 460.f, Y, nullptr, 0.90f);
 		Y += 20.f;
 	}
 }
 
-void AAceHUD::DrawLockOnAndLead(AGearPawn* Gear)
+void AAceHUD::DrawLockOnAndWorldMarkers(AGearPawn* Gear)
 {
 	UWorld* World = GetWorld();
 	UGearWeaponComponent* WeaponComp = Gear->FindComponentByClass<UGearWeaponComponent>();
 	AActor* LockedTarget = WeaponComp ? WeaponComp->GetLockedTarget() : nullptr;
 
+	auto DrawDiamondBracket = [&](float SX, float SY, float R, const FLinearColor& Col, float Thick)
+	{
+		DrawLine(SX, SY - R, SX + R, SY, Col, Thick);
+		DrawLine(SX + R, SY, SX, SY + R, Col, Thick);
+		DrawLine(SX, SY + R, SX - R, SY, Col, Thick);
+		DrawLine(SX - R, SY, SX, SY - R, Col, Thick);
+	};
+
 	if (World)
 	{
-		// 1. Gears
+		// 1. Gears (Allies & Enemies)
 		for (TActorIterator<AGearPawn> It(World); It; ++It)
 		{
 			AGearPawn* Other = *It;
@@ -479,22 +543,49 @@ void AAceHUD::DrawLockOnAndLead(AGearPawn* Gear)
 			if (ScreenPos.Z <= 0.f) continue;
 
 			const bool bIsAlly = (Other->GetFaction() != EFactionType::Neutral && Other->GetFaction() == Gear->GetFaction());
-			const FLinearColor Color = bIsAlly ? FLinearColor(0.2f, 0.75f, 1.0f, 0.75f) : FLinearColor(1.0f, 0.3f, 0.25f, 0.85f);
-			const float Half = (Other == LockedTarget) ? 24.f : 12.f;
+			const bool bIsLocked = (Other == LockedTarget);
+			const FLinearColor Color = bIsAlly ? FLinearColor(0.2f, 0.78f, 1.0f, 0.78f) : FLinearColor(1.0f, 0.25f, 0.2f, 0.92f);
 
-			DrawLine(ScreenPos.X - Half, ScreenPos.Y - Half, ScreenPos.X + Half, ScreenPos.Y - Half, Color, Other == LockedTarget ? 2.2f : 1.2f);
-			DrawLine(ScreenPos.X - Half, ScreenPos.Y + Half, ScreenPos.X + Half, ScreenPos.Y + Half, Color, Other == LockedTarget ? 2.2f : 1.2f);
-			DrawLine(ScreenPos.X - Half, ScreenPos.Y - Half, ScreenPos.X - Half, ScreenPos.Y + Half, Color, Other == LockedTarget ? 2.2f : 1.2f);
-			DrawLine(ScreenPos.X + Half, ScreenPos.Y - Half, ScreenPos.X + Half, ScreenPos.Y + Half, Color, Other == LockedTarget ? 2.2f : 1.2f);
+			if (bIsLocked) DrawDiamondBracket(ScreenPos.X, ScreenPos.Y, 26.f, Color, 2.4f);
+			else           DrawDiamondBracket(ScreenPos.X, ScreenPos.Y, 12.f, Color, 1.2f);
 
 			const float DistM = FVector::Dist(Gear->GetActorLocation(), Other->GetActorLocation()) * 0.01f;
-			if (Other == LockedTarget || DistM < 320.f)
+			if (bIsLocked || DistM < 340.f)
 			{
-				DrawText(FString::Printf(TEXT("%s %.0fm"), *AceGearPresets::GetGearShortName(Other->GetGearType()), DistM), Color, ScreenPos.X - 28.f, ScreenPos.Y + Half + 3.f, nullptr, 0.85f);
+				// Mini AceOnline HP/Shield bar right over enemy Gear
+				if (!bIsAlly)
+				{
+					DrawRect(FLinearColor(0.05f, 0.05f, 0.08f, 0.75f), ScreenPos.X - 24.f, ScreenPos.Y - 34.f, 48.f, 9.f);
+					DrawRect(FLinearColor(0.2f, 0.7f, 1.f, 0.95f), ScreenPos.X - 23.f, ScreenPos.Y - 33.f, 46.f * Other->GetShieldRatio(), 3.f);
+					DrawRect(FLinearColor(0.25f, 0.95f, 0.35f, 0.95f), ScreenPos.X - 23.f, ScreenPos.Y - 29.f, 46.f * Other->GetEnergyRatio(), 3.f);
+				}
+				DrawText(FString::Printf(TEXT("%s %.0fm"), *AceGearPresets::GetGearShortName(Other->GetGearType()), DistM), Color, ScreenPos.X - 28.f, ScreenPos.Y + (bIsLocked ? 28.f : 14.f), nullptr, 0.84f);
 			}
 		}
 
-		// 2. Strategic Point Towers
+		// 2. PvE Grind Mobs & Sector Mini-Boss
+		for (TActorIterator<AAcePvEMob> It(World); It; ++It)
+		{
+			AAcePvEMob* Mob = *It;
+			if (!IsValid(Mob) || Mob->IsDead()) continue;
+
+			const FVector ScreenPos = Project(Mob->GetActorLocation());
+			if (ScreenPos.Z <= 0.f) continue;
+
+			const bool bIsLocked = (Mob == LockedTarget);
+			const FLinearColor Col = Mob->IsBoss() ? FLinearColor(1.f, 0.32f, 0.95f, 0.98f) : FLinearColor(1.f, 0.85f, 0.18f, 0.92f);
+			DrawDiamondBracket(ScreenPos.X, ScreenPos.Y, bIsLocked ? 26.f : (Mob->IsBoss() ? 20.f : 13.f), Col, bIsLocked ? 2.4f : 1.4f);
+
+			const float DistM = FVector::Dist(Gear->GetActorLocation(), Mob->GetActorLocation()) * 0.01f;
+			if (bIsLocked || Mob->IsBoss() || DistM < 320.f)
+			{
+				DrawRect(FLinearColor(0.05f, 0.05f, 0.08f, 0.78f), ScreenPos.X - 28.f, ScreenPos.Y - 34.f, 56.f, 6.f);
+				DrawRect(Col, ScreenPos.X - 27.f, ScreenPos.Y - 33.f, 54.f * Mob->GetHealthRatio(), 4.f);
+				DrawText(FString::Printf(TEXT("Lv.%d %s %.0fm"), Mob->GetMobLevel(), *Mob->GetMobName(), DistM), Col, ScreenPos.X - 48.f, ScreenPos.Y + 20.f, nullptr, 0.84f);
+			}
+		}
+
+		// 3. Strategic Point Towers
 		for (TActorIterator<AAceStrategicPoint> It(World); It; ++It)
 		{
 			AAceStrategicPoint* Tower = *It;
@@ -509,7 +600,7 @@ void AAceHUD::DrawLockOnAndLead(AGearPawn* Gear)
 			DrawText(FString::Printf(TEXT("[%s] %.0fm"), *Tower->GetPointName(), DistM), Color, ScreenPos.X - 45.f, ScreenPos.Y, nullptr, 0.88f);
 		}
 
-		// 3. Motherships
+		// 4. Motherships
 		for (TActorIterator<AAceMothership> It(World); It; ++It)
 		{
 			AAceMothership* Ship = *It;
@@ -520,18 +611,12 @@ void AAceHUD::DrawLockOnAndLead(AGearPawn* Gear)
 
 			const bool bIsAlly = (Ship->GetFaction() == Gear->GetFaction());
 			const FLinearColor Color = bIsAlly ? FLinearColor(0.25f, 0.8f, 1.f, 0.9f) : FLinearColor(1.f, 0.25f, 0.2f, 0.95f);
-			const float Half = (Ship == LockedTarget) ? 34.f : 20.f;
-
-			DrawLine(ScreenPos.X - Half, ScreenPos.Y - Half, ScreenPos.X + Half, ScreenPos.Y - Half, Color, 2.f);
-			DrawLine(ScreenPos.X - Half, ScreenPos.Y + Half, ScreenPos.X + Half, ScreenPos.Y + Half, Color, 2.f);
-			DrawLine(ScreenPos.X - Half, ScreenPos.Y - Half, ScreenPos.X - Half, ScreenPos.Y + Half, Color, 2.f);
-			DrawLine(ScreenPos.X + Half, ScreenPos.Y - Half, ScreenPos.X + Half, ScreenPos.Y + Half, Color, 2.f);
-
+			DrawDiamondBracket(ScreenPos.X, ScreenPos.Y, (Ship == LockedTarget) ? 36.f : 22.f, Color, 2.2f);
 			const float DistM = FVector::Dist(Gear->GetActorLocation(), Ship->GetActorLocation()) * 0.01f;
-			DrawText(FString::Printf(TEXT("[MOTHERSHIP] %.0fm"), DistM), Color, ScreenPos.X - 48.f, ScreenPos.Y + Half + 4.f, nullptr, 0.9f);
+			DrawText(FString::Printf(TEXT("[MOTHERSHIP] %.0fm"), DistM), Color, ScreenPos.X - 48.f, ScreenPos.Y + 26.f, nullptr, 0.9f);
 		}
 
-		// 4. Friendly Base Landing Pad
+		// 5. Friendly Safe Base Pad
 		for (TActorIterator<AAceLandingPad> It(World); It; ++It)
 		{
 			AAceLandingPad* Pad = *It;
@@ -541,11 +626,11 @@ void AAceHUD::DrawLockOnAndLead(AGearPawn* Gear)
 			if (ScreenPos.Z > 0.f)
 			{
 				const float DistM = FVector::Dist(Gear->GetActorLocation(), Pad->GetActorLocation()) * 0.01f;
-				DrawText(FString::Printf(TEXT("[BASE PAD] %.0fm"), DistM), FLinearColor(0.3f, 1.f, 0.6f, 0.9f), ScreenPos.X - 42.f, ScreenPos.Y, nullptr, 0.88f);
+				DrawText(FString::Printf(TEXT("[SAFE BASE] %.0fm"), DistM), FLinearColor(0.3f, 1.f, 0.6f, 0.92f), ScreenPos.X - 45.f, ScreenPos.Y, nullptr, 0.88f);
 			}
 		}
 
-		// 5. Warp Gates
+		// 6. Warp Gates
 		for (TActorIterator<AAceWarpGate> It(World); It; ++It)
 		{
 			AAceWarpGate* Gate = *It;
@@ -555,159 +640,152 @@ void AAceHUD::DrawLockOnAndLead(AGearPawn* Gear)
 			if (ScreenPos.Z > 0.f)
 			{
 				const float DistM = FVector::Dist(Gear->GetActorLocation(), Gate->GetActorLocation()) * 0.01f;
-				DrawText(FString::Printf(TEXT("[%s] %.0fm"), *Gate->GetGateLabel(), DistM), FLinearColor(0.75f, 0.45f, 1.f, 0.95f), ScreenPos.X - 55.f, ScreenPos.Y, nullptr, 0.88f);
+				DrawText(FString::Printf(TEXT("[%s] %.0fm"), *Gate->GetGateLabel(), DistM), FLinearColor(0.75f, 0.45f, 1.f, 0.95f), ScreenPos.X - 58.f, ScreenPos.Y, nullptr, 0.88f);
 			}
 		}
 	}
 
-	if (!IsValid(LockedTarget))
-	{
-		return;
-	}
+	if (!IsValid(LockedTarget)) return;
 
 	// Top-center Target Info Frame
-	const float FrameX = Canvas->ClipX * 0.5f - 115.f;
-	const float FrameY = 82.f;
-	FString TargetTitle = TEXT("TARGET");
-	float TargetShieldRatio = 0.f;
-	float TargetEnergyRatio = 0.f;
+	const float FrameX = Canvas->ClipX * 0.5f - 125.f;
+	const float FrameY = 74.f;
+	FString TargetTitle = TEXT("LOCK");
+	float TargetShieldRatio = 0.f, TargetEnergyRatio = 0.f;
 
 	if (AGearPawn* LockedGear = Cast<AGearPawn>(LockedTarget))
 	{
-		TargetTitle = FString::Printf(TEXT("LOCK: %s (Lv.%d)"), *AceGearPresets::GetGearShortName(LockedGear->GetGearType()), LockedGear->GetProgression().Level);
+		TargetTitle = FString::Printf(TEXT("TARGET: %s (Lv.%d)"), *AceGearPresets::GetGearShortName(LockedGear->GetGearType()), LockedGear->GetProgression().Level);
 		TargetShieldRatio = LockedGear->GetShieldRatio();
 		TargetEnergyRatio = LockedGear->GetEnergyRatio();
 	}
+	else if (AAcePvEMob* LockedMob = Cast<AAcePvEMob>(LockedTarget))
+	{
+		TargetTitle = FString::Printf(TEXT("TARGET: Lv.%d %s"), LockedMob->GetMobLevel(), *LockedMob->GetMobName());
+		TargetShieldRatio = 0.f;
+		TargetEnergyRatio = LockedMob->GetHealthRatio();
+	}
 	else if (AAceMothership* LockedShip = Cast<AAceMothership>(LockedTarget))
 	{
-		TargetTitle = TEXT("LOCK: ENEMY MOTHERSHIP");
+		TargetTitle = TEXT("TARGET: ENEMY MOTHERSHIP");
 		TargetShieldRatio = LockedShip->GetShieldRatio();
 		TargetEnergyRatio = LockedShip->GetEnergyRatio();
 	}
 	else if (AAceStrategicPoint* LockedTower = Cast<AAceStrategicPoint>(LockedTarget))
 	{
-		TargetTitle = FString::Printf(TEXT("LOCK: %s"), *LockedTower->GetPointName());
+		TargetTitle = FString::Printf(TEXT("TARGET: %s"), *LockedTower->GetPointName());
 		TargetShieldRatio = 0.f;
 		TargetEnergyRatio = LockedTower->GetHealthRatio();
 	}
 
-	DrawRect(FLinearColor(0.05f, 0.07f, 0.1f, 0.82f), FrameX, FrameY, 230.f, 44.f);
-	DrawText(TargetTitle, FLinearColor(1.f, 0.35f, 0.3f, 1.f), FrameX + 8.f, FrameY + 4.f, nullptr, 0.95f);
-	DrawRect(FLinearColor(0.15f, 0.65f, 1.0f, 0.95f), FrameX + 8.f, FrameY + 22.f, 214.f * TargetShieldRatio, 6.f);
-	DrawRect(FLinearColor(0.25f, 0.95f, 0.35f, 0.95f), FrameX + 8.f, FrameY + 31.f, 214.f * TargetEnergyRatio, 6.f);
-
-	// Velocity lead-aim indicator
-	const FVector TargetLoc = LockedTarget->GetActorLocation();
-	const float BulletSpeed = 19000.f;
-	const float TimeToImpact = FVector::Dist(Gear->GetActorLocation(), TargetLoc) / BulletSpeed;
-	const FVector PredictedLoc = TargetLoc + LockedTarget->GetVelocity() * TimeToImpact;
-	const FVector LeadScreen = Project(PredictedLoc);
-	if (LeadScreen.Z > 0.f)
-	{
-		const FLinearColor LeadColor(1.0f, 0.85f, 0.15f, 0.95f);
-		const float R = 8.f;
-		DrawLine(LeadScreen.X - R, LeadScreen.Y, LeadScreen.X + R, LeadScreen.Y, LeadColor, 1.5f);
-		DrawLine(LeadScreen.X, LeadScreen.Y - R, LeadScreen.X, LeadScreen.Y + R, LeadColor, 1.5f);
-	}
+	DrawRect(FLinearColor(0.05f, 0.07f, 0.1f, 0.84f), FrameX, FrameY, 250.f, 42.f);
+	DrawText(TargetTitle, FLinearColor(1.f, 0.35f, 0.3f, 1.f), FrameX + 8.f, FrameY + 4.f, nullptr, 0.90f);
+	DrawRect(FLinearColor(0.15f, 0.65f, 1.0f, 0.95f), FrameX + 8.f, FrameY + 21.f, 234.f * TargetShieldRatio, 5.f);
+	DrawRect(FLinearColor(0.25f, 0.95f, 0.35f, 0.95f), FrameX + 8.f, FrameY + 29.f, 234.f * TargetEnergyRatio, 6.f);
 }
 
-void AAceHUD::DrawRadar(AGearPawn* Gear, float ScreenW, float ScreenH)
+void AAceHUD::DrawCircularRadar(AGearPawn* Gear, float ScreenW, float ScreenH)
 {
 	UWorld* World = GetWorld();
-	if (!World)
-	{
-		return;
-	}
+	if (!World) return;
 
-	const float RadarRadius = 82.f;
-	const float RadarCenterX = ScreenW - RadarRadius - 24.f;
-	const float RadarCenterY = RadarRadius + 24.f;
+	const float RadarRadius = 84.f;
+	const float CX = ScreenW - RadarRadius - 22.f;
+	const float CY = RadarRadius + 20.f;
 	const float RadarRangeCm = 48000.f;
 
-	DrawRect(
-		FLinearColor(0.03f, 0.06f, 0.1f, 0.74f),
-		RadarCenterX - RadarRadius,
-		RadarCenterY - RadarRadius,
-		RadarRadius * 2.f,
-		RadarRadius * 2.f
-	);
-	DrawLine(RadarCenterX - RadarRadius, RadarCenterY, RadarCenterX + RadarRadius, RadarCenterY, FLinearColor(0.2f, 0.45f, 0.6f, 0.35f), 1.f);
-	DrawLine(RadarCenterX, RadarCenterY - RadarRadius, RadarCenterX, RadarCenterY + RadarRadius, FLinearColor(0.2f, 0.45f, 0.6f, 0.35f), 1.f);
+	// True Circular AceOnline Radar rings + FOV cone
+	DrawArc(CX, CY, RadarRadius,       0.f, 360.f, 36, FLinearColor(0.25f, 0.78f, 1.f, 0.75f), 2.0f);
+	DrawArc(CX, CY, RadarRadius * 0.5f, 0.f, 360.f, 24, FLinearColor(0.2f, 0.55f, 0.75f, 0.35f), 1.0f);
+	DrawLine(CX - RadarRadius, CY, CX + RadarRadius, CY, FLinearColor(0.2f, 0.48f, 0.65f, 0.3f), 1.f);
+	DrawLine(CX, CY - RadarRadius, CX, CY + RadarRadius, FLinearColor(0.2f, 0.48f, 0.65f, 0.3f), 1.f);
+	DrawLine(CX, CY, CX - RadarRadius * 0.45f, CY - RadarRadius * 0.88f, FLinearColor(0.3f, 0.95f, 0.6f, 0.35f), 1.f);
+	DrawLine(CX, CY, CX + RadarRadius * 0.45f, CY - RadarRadius * 0.88f, FLinearColor(0.3f, 0.95f, 0.6f, 0.35f), 1.f);
 
-	DrawRect(FLinearColor::White, RadarCenterX - 3.f, RadarCenterY - 3.f, 6.f, 6.f);
+	// Self center chevron
+	DrawRect(FLinearColor::White, CX - 3.f, CY - 3.f, 6.f, 6.f);
 
 	const FVector MyLoc = Gear->GetActorLocation();
 	const FRotator MyYawRot(0.f, Gear->GetActorRotation().Yaw, 0.f);
 
-	auto ProjectToRadar = [&](const FVector& WorldPos, float& OutX, float& OutY, float& OutDeltaZ)
+	auto ProjectCircle = [&](const FVector& WorldPos, float& OutX, float& OutY, float& OutDZ)
 	{
 		const FVector DeltaWorld = WorldPos - MyLoc;
 		const FVector LocalDelta = MyYawRot.UnrotateVector(DeltaWorld);
-		OutX = RadarCenterX + FMath::Clamp(LocalDelta.Y / RadarRangeCm, -0.95f, 0.95f) * RadarRadius;
-		OutY = RadarCenterY + FMath::Clamp(-LocalDelta.X / RadarRangeCm, -0.95f, 0.95f) * RadarRadius;
-		OutDeltaZ = DeltaWorld.Z;
+		FVector2D Norm(LocalDelta.Y / RadarRangeCm, -LocalDelta.X / RadarRangeCm);
+		const float Len = Norm.Size();
+		if (Len > 0.94f) Norm = (Norm / Len) * 0.94f;
+		OutX = CX + Norm.X * RadarRadius;
+		OutY = CY + Norm.Y * RadarRadius;
+		OutDZ = DeltaWorld.Z;
 	};
 
-	// 1. Gears (^ above / v below)
+	// 1. Gears
 	for (TActorIterator<AGearPawn> It(World); It; ++It)
 	{
 		AGearPawn* Other = *It;
 		if (!IsValid(Other) || Other == Gear || Other->IsDead()) continue;
-
-		float RX = 0.f, RY = 0.f, DZ = 0.f;
-		ProjectToRadar(Other->GetActorLocation(), RX, RY, DZ);
-
+		float RX, RY, DZ;
+		ProjectCircle(Other->GetActorLocation(), RX, RY, DZ);
 		const bool bIsAlly = (Other->GetFaction() != EFactionType::Neutral && Other->GetFaction() == Gear->GetFaction());
-		const FLinearColor DotColor = bIsAlly ? FLinearColor(0.25f, 0.7f, 1.0f, 1.0f) : FLinearColor(1.0f, 0.25f, 0.25f, 1.0f);
-
-		if (DZ > 450.f)       DrawText(TEXT("^"), DotColor, RX - 4.f, RY - 8.f, nullptr, 0.9f);
-		else if (DZ < -450.f) DrawText(TEXT("v"), DotColor, RX - 4.f, RY - 8.f, nullptr, 0.9f);
-		else                  DrawRect(DotColor, RX - 3.f, RY - 3.f, 6.f, 6.f);
+		const FLinearColor Col = bIsAlly ? FLinearColor(0.25f, 0.72f, 1.f, 1.f) : FLinearColor(1.f, 0.25f, 0.22f, 1.f);
+		if (DZ > 450.f)       DrawText(TEXT("^"), Col, RX - 4.f, RY - 8.f, nullptr, 0.85f);
+		else if (DZ < -450.f) DrawText(TEXT("v"), Col, RX - 4.f, RY - 8.f, nullptr, 0.85f);
+		else                  DrawRect(Col, RX - 2.5f, RY - 2.5f, 5.f, 5.f);
 	}
 
-	// 2. Strategic Points ('S')
+	// 2. PvE Mobs (Yellow) & Mini-Boss (Magenta 'B')
+	for (TActorIterator<AAcePvEMob> It(World); It; ++It)
+	{
+		AAcePvEMob* Mob = *It;
+		if (!IsValid(Mob) || Mob->IsDead()) continue;
+		float RX, RY, DZ;
+		ProjectCircle(Mob->GetActorLocation(), RX, RY, DZ);
+		if (Mob->IsBoss()) DrawText(TEXT("B"), FLinearColor(1.f, 0.35f, 0.95f, 1.f), RX - 4.f, RY - 8.f, nullptr, 0.95f);
+		else               DrawRect(FLinearColor(1.f, 0.88f, 0.15f, 1.f), RX - 2.5f, RY - 2.5f, 5.f, 5.f);
+	}
+
+	// 3. Strategic Points ('S')
 	for (TActorIterator<AAceStrategicPoint> It(World); It; ++It)
 	{
 		AAceStrategicPoint* Tower = *It;
 		if (!IsValid(Tower) || Tower->IsDestroyed()) continue;
-
-		float RX = 0.f, RY = 0.f, DZ = 0.f;
-		ProjectToRadar(Tower->GetActorLocation(), RX, RY, DZ);
-		const FLinearColor TowerCol = (Tower->GetFaction() == Gear->GetFaction()) ? FLinearColor(0.3f, 0.85f, 1.f, 1.f) : FLinearColor(1.f, 0.65f, 0.15f, 1.f);
-		DrawText(TEXT("S"), TowerCol, RX - 4.f, RY - 8.f, nullptr, 0.95f);
+		float RX, RY, DZ;
+		ProjectCircle(Tower->GetActorLocation(), RX, RY, DZ);
+		const FLinearColor Col = (Tower->GetFaction() == Gear->GetFaction()) ? FLinearColor(0.3f, 0.85f, 1.f, 1.f) : FLinearColor(1.f, 0.65f, 0.15f, 1.f);
+		DrawText(TEXT("S"), Col, RX - 4.f, RY - 8.f, nullptr, 0.92f);
 	}
 
-	// 3. Motherships ('M')
+	// 4. Motherships ('M')
 	for (TActorIterator<AAceMothership> It(World); It; ++It)
 	{
 		AAceMothership* Ship = *It;
 		if (!IsValid(Ship) || Ship->IsDestroyed()) continue;
-
-		float RX = 0.f, RY = 0.f, DZ = 0.f;
-		ProjectToRadar(Ship->GetActorLocation(), RX, RY, DZ);
-		const FLinearColor ShipColor = (Ship->GetFaction() == Gear->GetFaction()) ? FLinearColor(0.3f, 0.85f, 1.f, 1.f) : FLinearColor(1.f, 0.2f, 0.2f, 1.f);
-		DrawText(TEXT("M"), ShipColor, RX - 5.f, RY - 8.f, nullptr, 1.05f);
+		float RX, RY, DZ;
+		ProjectCircle(Ship->GetActorLocation(), RX, RY, DZ);
+		const FLinearColor Col = (Ship->GetFaction() == Gear->GetFaction()) ? FLinearColor(0.3f, 0.85f, 1.f, 1.f) : FLinearColor(1.f, 0.2f, 0.2f, 1.f);
+		DrawText(TEXT("M"), Col, RX - 5.f, RY - 8.f, nullptr, 1.0f);
 	}
 
-	// 4. Friendly Base Pad ('H')
+	// 5. Safe Base ('H') & Warp Gates ('W')
 	for (TActorIterator<AAceLandingPad> It(World); It; ++It)
 	{
 		AAceLandingPad* Pad = *It;
 		if (!IsValid(Pad) || Pad->GetFaction() != Gear->GetFaction()) continue;
-
-		float RX = 0.f, RY = 0.f, DZ = 0.f;
-		ProjectToRadar(Pad->GetActorLocation(), RX, RY, DZ);
-		DrawText(TEXT("H"), FLinearColor(0.3f, 1.f, 0.55f, 1.f), RX - 4.f, RY - 8.f, nullptr, 1.0f);
+		float RX, RY, DZ;
+		ProjectCircle(Pad->GetActorLocation(), RX, RY, DZ);
+		DrawText(TEXT("H"), FLinearColor(0.3f, 1.f, 0.55f, 1.f), RX - 4.f, RY - 8.f, nullptr, 0.95f);
 	}
-
-	// 5. Warp Gates ('W')
 	for (TActorIterator<AAceWarpGate> It(World); It; ++It)
 	{
 		AAceWarpGate* Gate = *It;
 		if (!IsValid(Gate)) continue;
-
-		float RX = 0.f, RY = 0.f, DZ = 0.f;
-		ProjectToRadar(Gate->GetActorLocation(), RX, RY, DZ);
-		DrawText(TEXT("W"), FLinearColor(0.75f, 0.45f, 1.f, 1.f), RX - 5.f, RY - 8.f, nullptr, 0.95f);
+		float RX, RY, DZ;
+		ProjectCircle(Gate->GetActorLocation(), RX, RY, DZ);
+		DrawText(TEXT("W"), FLinearColor(0.75f, 0.45f, 1.f, 1.f), RX - 5.f, RY - 8.f, nullptr, 0.92f);
 	}
+
+	// Zone Header below Circular Radar
+	const FString ZoneLabel = Gear->IsInSafeZone() ? TEXT("SAFE BASE: BARK CITY") : TEXT("COMBAT SECTOR: TYLENT / WAR");
+	DrawText(ZoneLabel, FLinearColor(0.65f, 0.92f, 1.f, 0.95f), CX - RadarRadius, CY + RadarRadius + 8.f, nullptr, 0.85f);
 }

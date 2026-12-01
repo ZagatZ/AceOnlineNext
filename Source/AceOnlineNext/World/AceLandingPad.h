@@ -31,6 +31,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "LandingPad")
 	float GetDockRadius() const { return DockRadius; }
 
+	UFUNCTION(BlueprintPure, Category = "LandingPad")
+	float GetSafeZoneRadius() const { return SafeZoneRadius; }
+
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<UStaticMeshComponent> DeckMesh;
@@ -42,7 +45,10 @@ protected:
 	EFactionType Faction = EFactionType::BCU;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "LandingPad")
-	float DockRadius = 3200.f;
+	float DockRadius = 3500.f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "LandingPad")
+	float SafeZoneRadius = 5200.f;
 
 	UFUNCTION()
 	void OnRep_Faction();

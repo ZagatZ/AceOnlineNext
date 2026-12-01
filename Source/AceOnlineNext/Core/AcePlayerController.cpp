@@ -1,9 +1,11 @@
 #include "Core/AcePlayerController.h"
+#include "Audio/AceAudioSubsystem.h"
 #include "EnhancedInputSubsystems.h"
 #include "InputMappingContext.h"
 #include "InputAction.h"
 #include "InputModifiers.h"
 #include "Engine/LocalPlayer.h"
+#include "Engine/World.h"
 
 AAcePlayerController::AAcePlayerController()
 {
@@ -36,12 +38,12 @@ void AAcePlayerController::BeginPlay()
 			}
 		}
 
-		// Lock hardware mouse so we drive the AceOnline virtual steering cursor smoothly
+		// Capture mouse for zero-unfocus firing while rendering the free AceOnline screen cursor!
 		FInputModeGameOnly InputMode;
 		SetInputMode(InputMode);
 		bShowMouseCursor = false;
 
-		PushHudNotice(TEXT("ACEONLINE NEXT  |  [K] 6-Stat RPG  |  [H] Hangar & Enchant +15  |  [G] Formation  |  [F4] Perf HUD"), FLinearColor(0.35f, 0.9f, 1.f, 1.f), 6.5f);
+		PushHudNotice(TEXT("ACEONLINE NEXT  |  Move Mouse to Aim & Steer  |  [Tab] Target  |  Double-Tap [A/D] Barrel Roll  |  [H] Hangar"), FLinearColor(0.35f, 0.95f, 1.f, 1.f), 6.5f);
 	}
 }
 
@@ -49,14 +51,8 @@ void AAcePlayerController::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	if (HitConfirmTimer > 0.f)
-	{
-		HitConfirmTimer = FMath::Max(0.f, HitConfirmTimer - DeltaTime);
-	}
-	if (MissileWarningTimer > 0.f)
-	{
-		MissileWarningTimer = FMath::Max(0.f, MissileWarningTimer - DeltaTime);
-	}
+	if (HitConfirmTimer > 0.f)     HitConfirmTimer = FMath::Max(0.f, HitConfirmTimer - DeltaTime);
+	if (MissileWarningTimer > 0.f) MissileWarningTimer = FMath::Max(0.f, MissileWarningTimer - DeltaTime);
 
 	for (int32 i = HudNotices.Num() - 1; i >= 0; --i)
 	{
@@ -65,6 +61,79 @@ void AAcePlayerController::Tick(float DeltaTime)
 		{
 			HudNotices.RemoveAt(i);
 		}
+	}
+
+	for (int32 i = FloatingDamages.Num() - 1; i >= 0; --i)
+	{
+		FloatingDamages[i].TimeRemaining -= DeltaTime;
+		FloatingDamages[i].WorldLocation.Z += 260.f * DeltaTime;
+		if (FloatingDamages[i].TimeRemaining <= 0.f)
+		{
+			FloatingDamages.RemoveAt(i);
+		}
+	}
+}
+
+void AAcePlayerController::TriggerHitConfirm()
+{
+	HitConfirmTimer = 0.22f;
+	if (UAceAudioSubsystem* Audio = GetWorld() ? GetWorld()->GetSubsystem<UAceAudioSubsystem>() : nullptr)
+	{
+		Audio->PlaySfx(EAceSfxType::HitConfirm, 0.22f, FMath::FRandRange(0.95f, 1.1f));
+	}
+}
+
+void AAcePlayerController::TriggerMissileWarning()
+{
+	const bool bWasActive = (MissileWarningTimer > 0.3f);
+	MissileWarningTimer = 1.65f;
+	if (!bWasActive)
+	{
+		if (UAceAudioSubsystem* Audio = GetWorld() ? GetWorld()->GetSubsystem<UAceAudioSubsystem>() : nullptr)
+		{
+			Audio->PlaySfx(EAceSfxType::MissileAlarm, 0.35f, 1.0f);
+		}
+	}
+}
+
+void AAcePlayerController::PushFloatingDamage(const FVector& WorldPos, int32 Value, EAceHitFlag Flag)
+{
+	FAceFloatingDamage Entry;
+	Entry.WorldLocation = WorldPos + FVector(FMath::FRandRange(-65.f, 65.f), FMath::FRandRange(-65.f, 65.f), FMath::FRandRange(20.f, 80.f));
+	Entry.MaxDuration = (Flag == EAceHitFlag::Critical) ? 1.15f : 0.85f;
+	Entry.TimeRemaining = Entry.MaxDuration;
+
+	switch (Flag)
+	{
+	case EAceHitFlag::ShieldHit:
+		Entry.Text = FString::Printf(TEXT("%d"), Value);
+		Entry.Color = FLinearColor(0.3f, 0.85f, 1.f, 1.f);
+		Entry.Scale = 1.05f;
+		break;
+
+	case EAceHitFlag::EnergyHit:
+		Entry.Text = FString::Printf(TEXT("%d"), Value);
+		Entry.Color = FLinearColor(1.f, 0.96f, 0.85f, 1.f);
+		Entry.Scale = 1.08f;
+		break;
+
+	case EAceHitFlag::Critical:
+		Entry.Text = FString::Printf(TEXT("%d CRIT!"), Value);
+		Entry.Color = FLinearColor(1.f, 0.25f, 0.15f, 1.f);
+		Entry.Scale = 1.42f;
+		break;
+
+	case EAceHitFlag::Evaded:
+		Entry.Text = TEXT("MISS");
+		Entry.Color = FLinearColor(0.65f, 0.85f, 1.f, 0.95f);
+		Entry.Scale = 0.95f;
+		break;
+	}
+
+	FloatingDamages.Add(Entry);
+	if (FloatingDamages.Num() > 36)
+	{
+		FloatingDamages.RemoveAt(0);
 	}
 }
 
@@ -80,19 +149,22 @@ void AAcePlayerController::PushHudNotice(const FString& InText, const FLinearCol
 	{
 		HudNotices.RemoveAt(0);
 	}
+
+	// Synthesized chime for Level-Ups & Enchant successes
+	if (InText.Contains(TEXT("LEVEL UP")) || InText.Contains(TEXT("ENCHANT SUCCESS")) || InText.Contains(TEXT("VICTORY")))
+	{
+		if (UAceAudioSubsystem* Audio = GetWorld() ? GetWorld()->GetSubsystem<UAceAudioSubsystem>() : nullptr)
+		{
+			Audio->PlaySfx(EAceSfxType::LevelUp, 0.42f, 1.0f);
+		}
+	}
 }
 
 void AAcePlayerController::AccumulateVirtualCursor(const FVector2D& MouseDelta)
 {
-	VirtualCursor.X += MouseDelta.X * CursorSensitivity;
-	VirtualCursor.Y += MouseDelta.Y * CursorSensitivity;
-
-	// Clamp inside AceOnline circular control ring (radius = 1.0)
-	const float LenSq = VirtualCursor.SizeSquared();
-	if (LenSq > 1.f)
-	{
-		VirtualCursor /= FMath::Sqrt(LenSq);
-	}
+	// Full-screen free AceOnline cursor movement!
+	VirtualCursor.X = FMath::Clamp(VirtualCursor.X + MouseDelta.X * CursorSensitivity, -0.95f, 0.95f);
+	VirtualCursor.Y = FMath::Clamp(VirtualCursor.Y + MouseDelta.Y * CursorSensitivity, -0.95f, 0.95f);
 }
 
 void AAcePlayerController::EnsureDefaultFlightInputs()
@@ -113,12 +185,15 @@ void AAcePlayerController::EnsureDefaultFlightInputs()
 
 	RuntimePitchYaw          = MakeAction(TEXT("IA_RuntimePitchYaw"),          EInputActionValueType::Axis2D);
 	RuntimeRoll              = MakeAction(TEXT("IA_RuntimeRoll"),              EInputActionValueType::Axis1D);
+	RuntimeTapLeft           = MakeAction(TEXT("IA_RuntimeTapLeft"),           EInputActionValueType::Boolean);
+	RuntimeTapRight          = MakeAction(TEXT("IA_RuntimeTapRight"),          EInputActionValueType::Boolean);
 	RuntimeThrottle          = MakeAction(TEXT("IA_RuntimeThrottle"),          EInputActionValueType::Axis1D);
 	RuntimeBoost             = MakeAction(TEXT("IA_RuntimeBoost"),             EInputActionValueType::Boolean);
 	RuntimeBarrelRollLeft    = MakeAction(TEXT("IA_RuntimeBarrelRollLeft"),    EInputActionValueType::Boolean);
 	RuntimeBarrelRollRight   = MakeAction(TEXT("IA_RuntimeBarrelRollRight"),   EInputActionValueType::Boolean);
 	RuntimeFireStandard      = MakeAction(TEXT("IA_RuntimeFireStandard"),      EInputActionValueType::Boolean);
 	RuntimeFireAdvanced      = MakeAction(TEXT("IA_RuntimeFireAdvanced"),      EInputActionValueType::Boolean);
+	RuntimeCycleTarget       = MakeAction(TEXT("IA_RuntimeCycleTarget"),       EInputActionValueType::Boolean);
 
 	RuntimeSelectBGear       = MakeAction(TEXT("IA_RuntimeSelectBGear"),       EInputActionValueType::Boolean);
 	RuntimeSelectIGear       = MakeAction(TEXT("IA_RuntimeSelectIGear"),       EInputActionValueType::Boolean);
@@ -171,12 +246,17 @@ void AAcePlayerController::EnsureDefaultFlightInputs()
 		RollLeftMap.Modifiers.Add(NewObject<UInputModifierNegate>(this));
 	}
 
+	// Double-Tap A/D for authentic AceOnline Barrel Roll!
+	RuntimeMappingContext->MapKey(RuntimeTapLeft,  EKeys::A);
+	RuntimeMappingContext->MapKey(RuntimeTapRight, EKeys::D);
+
 	RuntimeMappingContext->MapKey(RuntimeBoost, EKeys::SpaceBar);
 	RuntimeMappingContext->MapKey(RuntimeBoost, EKeys::LeftShift);
 	RuntimeMappingContext->MapKey(RuntimeBarrelRollLeft, EKeys::Q);
 	RuntimeMappingContext->MapKey(RuntimeBarrelRollRight, EKeys::E);
 	RuntimeMappingContext->MapKey(RuntimeFireStandard, EKeys::LeftMouseButton);
 	RuntimeMappingContext->MapKey(RuntimeFireAdvanced, EKeys::RightMouseButton);
+	RuntimeMappingContext->MapKey(RuntimeCycleTarget, EKeys::Tab);
 
 	// 1-4 -> Switch Gear Class
 	RuntimeMappingContext->MapKey(RuntimeSelectBGear, EKeys::One);
@@ -192,7 +272,7 @@ void AAcePlayerController::EnsureDefaultFlightInputs()
 	RuntimeMappingContext->MapKey(RuntimeStatAgility, EKeys::Nine);
 	RuntimeMappingContext->MapKey(RuntimeStatShield,  EKeys::Zero);
 
-	// F1-F3 -> SP Skills | F4 -> Perf HUD | F5-F8 -> Enchant & Gamble | F9 -> +20 Bots Stress Test
+	// F1-F3 -> SP Skills | F4 -> Perf HUD | F5-F8 -> Enchant & Gamble | F9 -> +20 Bots
 	RuntimeMappingContext->MapKey(RuntimeSkillF1,          EKeys::F1);
 	RuntimeMappingContext->MapKey(RuntimeSkillF2,          EKeys::F2);
 	RuntimeMappingContext->MapKey(RuntimeSkillF3,          EKeys::F3);
@@ -203,7 +283,7 @@ void AAcePlayerController::EnsureDefaultFlightInputs()
 	RuntimeMappingContext->MapKey(RuntimeGambleWeapon,     EKeys::F8);
 	RuntimeMappingContext->MapKey(RuntimeStressTestWave,   EKeys::F9);
 
-	// Classic AceOnline Instant Repair Kits (Z / X / V) & Supply Shop (B)
+	// Instant Repair Kits (Z / X / V) & Supply Shop (B)
 	RuntimeMappingContext->MapKey(RuntimeUseShieldKit,     EKeys::Z);
 	RuntimeMappingContext->MapKey(RuntimeUseEnergyKit,     EKeys::X);
 	RuntimeMappingContext->MapKey(RuntimeUseSPKit,         EKeys::V);

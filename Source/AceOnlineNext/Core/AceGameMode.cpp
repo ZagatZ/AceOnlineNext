@@ -6,6 +6,7 @@
 #include "World/AceLandingPad.h"
 #include "World/AceStrategicPoint.h"
 #include "World/AceWarpGate.h"
+#include "World/AcePvEMob.h"
 #include "Combat/GearEquipmentComponent.h"
 #include "UI/AceHUD.h"
 #include "Gear/GearPawn.h"
@@ -26,23 +27,71 @@ void AAceGameMode::BeginPlay()
 {
 	Super::BeginPlay();
 
+	// Build connected AceOnline world: Safe Base -> PvE Grind Sector -> Warp Gate -> Nation War Mothership Arena
 	FTimerHandle InitTimer;
-	GetWorldTimerManager().SetTimer(InitTimer, this, &AAceGameMode::InitializeArenaAndSkirmish, 1.5f, false);
+	GetWorldTimerManager().SetTimer(InitTimer, this, &AAceGameMode::InitializeArenaAndSkirmish, 1.2f, false);
 }
 
 void AAceGameMode::InitializeArenaAndSkirmish()
 {
-	FVector ArenaCenter(0.f, 0.f, 4500.f);
+	FVector PlayerStartLoc(0.f, 0.f, 4200.f);
+	FVector PlayerForward(1.f, 0.f, 0.f);
+
 	if (APlayerController* FirstPC = UGameplayStatics::GetPlayerController(this, 0))
 	{
 		if (APawn* PlayerPawn = FirstPC->GetPawn())
 		{
-			ArenaCenter = PlayerPawn->GetActorLocation() + PlayerPawn->GetActorForwardVector() * 11000.f;
-			ArenaCenter.Z = FMath::Max(ArenaCenter.Z, 4200.f);
+			PlayerStartLoc = PlayerPawn->GetActorLocation();
+			PlayerForward = PlayerPawn->GetActorForwardVector();
+			PlayerForward.Z = 0.f;
+			if (!PlayerForward.Normalize())
+			{
+				PlayerForward = FVector::ForwardVector;
+			}
 		}
 	}
 
-	StartMothershipWar(ArenaCenter);
+	const FVector SafeCenter(PlayerStartLoc.X, PlayerStartLoc.Y, FMath::Max(PlayerStartLoc.Z, 4000.f));
+
+	// 1. PvE Grind Sector directly in front of player (+7500 cm ahead)
+	const FVector PvECenter = SafeCenter + PlayerForward * 7500.f;
+	SpawnPvEGrindZone(PvECenter);
+
+	// 2. Full Nation War Arena (Motherships + Strategic Points + Base Pads + Warp Gates)
+	const FVector WarCenter = SafeCenter + PlayerForward * 26000.f;
+	StartMothershipWar(WarCenter);
+}
+
+void AAceGameMode::SpawnPvEGrindZone(const FVector& ZoneCenter)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	const TArray<FString> MobNames = { TEXT("Tylent Scout"), TEXT("Assault Drone"), TEXT("Valkyrie Drone"), TEXT("Kael Interceptor") };
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	// 8 patrolling PvE Mobs around the grind zone
+	for (int32 i = 0; i < 8; ++i)
+	{
+		const float Angle = (2.f * PI * i) / 8.f;
+		const FVector SpawnLoc = ZoneCenter + FVector(FMath::Cos(Angle) * 3200.f, FMath::Sin(Angle) * 3200.f, FMath::FRandRange(-400.f, 700.f));
+		if (AAcePvEMob* Mob = World->SpawnActor<AAcePvEMob>(AAcePvEMob::StaticClass(), SpawnLoc, FRotator::ZeroRotator, Params))
+		{
+			Mob->InitializeMob(MobNames[i % MobNames.Num()], 2 + (i % 5), false, ZoneCenter + FVector(FMath::FRandRange(-1500.f, 1500.f), FMath::FRandRange(-1500.f, 1500.f), 0.f));
+		}
+	}
+
+	// 1 Iconic Sector Mini-Boss patrolling higher above the PvE field!
+	const FVector BossLoc = ZoneCenter + FVector(0.f, 0.f, 1200.f);
+	if (AAcePvEMob* Boss = World->SpawnActor<AAcePvEMob>(AAcePvEMob::StaticClass(), BossLoc, FRotator::ZeroRotator, Params))
+	{
+		Boss->InitializeMob(TEXT("[BOSS] HORNIAN COMMANDER"), 12, true, BossLoc);
+	}
 }
 
 void AAceGameMode::StartMothershipWar(const FVector& ArenaCenter)
@@ -64,19 +113,30 @@ void AAceGameMode::StartMothershipWar(const FVector& ArenaCenter)
 	if (FrontlineWarpGate.IsValid()) FrontlineWarpGate->Destroy();
 	if (OrbitWarpGate.IsValid()) OrbitWarpGate->Destroy();
 
+	// Place BCU Safe Base right near player's spawn area for instant safe landing/hangar access
+	FVector BaseAnchor = ArenaCenter - FVector(26000.f, 0.f, 0.f);
+	if (APlayerController* FirstPC = UGameplayStatics::GetPlayerController(this, 0))
+	{
+		if (APawn* PlayerPawn = FirstPC->GetPawn())
+		{
+			BaseAnchor = PlayerPawn->GetActorLocation() - PlayerPawn->GetActorForwardVector() * 2400.f;
+		}
+	}
+
 	const FVector SafeCenter(ArenaCenter.X, ArenaCenter.Y, FMath::Max(ArenaCenter.Z, 4200.f));
-	const float HalfSpan = 14000.f;
+	const float HalfSpan = 13500.f;
 
 	const FVector BCUShipLoc = SafeCenter + FVector(-HalfSpan, 0.f, 700.f);
 	const FVector ANIShipLoc = SafeCenter + FVector(HalfSpan, 0.f, 700.f);
-	const FVector BCUPadLoc  = SafeCenter + FVector(-HalfSpan, 0.f, -1400.f);
+	const FVector BCUPadLoc  = FVector(BaseAnchor.X, BaseAnchor.Y, FMath::Max(BaseAnchor.Z - 700.f, 2200.f));
 	const FVector ANIPadLoc  = SafeCenter + FVector(HalfSpan, 0.f, -1400.f);
 
-	const FVector BCUSPLoc   = SafeCenter + FVector(-6500.f, -7000.f, -400.f);
-	const FVector ANISPLoc   = SafeCenter + FVector(6500.f, 7000.f, -400.f);
+	const FVector BCUSPLoc   = SafeCenter + FVector(-6000.f, -6500.f, -300.f);
+	const FVector ANISPLoc   = SafeCenter + FVector(6000.f, 6500.f, -300.f);
 
-	const FVector FrontGateLoc = SafeCenter + FVector(0.f, 8500.f, 200.f);
-	const FVector OrbitGateLoc = SafeCenter + FVector(0.f, 0.f, 7500.f);
+	// Warp Gate near Safe Base -> directly into Nation War Mothership Front, and Return Warp Gate back to Safe Base!
+	const FVector BaseGateLoc = BCUPadLoc + FVector(3200.f, 2600.f, 900.f);
+	const FVector WarGateLoc  = SafeCenter + FVector(-4500.f, 5500.f, 500.f);
 
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -99,20 +159,20 @@ void AAceGameMode::StartMothershipWar(const FVector& ArenaCenter)
 	AAceStrategicPoint* NewANISP = World->SpawnActor<AAceStrategicPoint>(AAceStrategicPoint::StaticClass(), ANISPLoc, FRotator::ZeroRotator, SpawnParams);
 	if (NewANISP) { NewANISP->InitializePoint(EFactionType::ANI, TEXT("ANI SP-BETA")); ANIStrategicPoint = NewANISP; }
 
-	AAceWarpGate* NewFrontGate = World->SpawnActor<AAceWarpGate>(AAceWarpGate::StaticClass(), FrontGateLoc, FRotator::ZeroRotator, SpawnParams);
-	if (NewFrontGate) { NewFrontGate->ConfigureWarpGate(TEXT("WARP -> HIGH ORBIT"), OrbitGateLoc + FVector(0.f, -1200.f, 0.f)); FrontlineWarpGate = NewFrontGate; }
+	AAceWarpGate* NewBaseGate = World->SpawnActor<AAceWarpGate>(AAceWarpGate::StaticClass(), BaseGateLoc, FRotator::ZeroRotator, SpawnParams);
+	if (NewBaseGate) { NewBaseGate->ConfigureWarpGate(TEXT("WARP -> NATION WAR FRONT"), WarGateLoc + FVector(0.f, -1500.f, 200.f)); FrontlineWarpGate = NewBaseGate; }
 
-	AAceWarpGate* NewOrbitGate = World->SpawnActor<AAceWarpGate>(AAceWarpGate::StaticClass(), OrbitGateLoc, FRotator::ZeroRotator, SpawnParams);
-	if (NewOrbitGate) { NewOrbitGate->ConfigureWarpGate(TEXT("WARP -> FRONTLINE"), FrontGateLoc + FVector(0.f, -1200.f, 0.f)); OrbitWarpGate = NewOrbitGate; }
+	AAceWarpGate* NewWarGate = World->SpawnActor<AAceWarpGate>(AAceWarpGate::StaticClass(), WarGateLoc, FRotator::ZeroRotator, SpawnParams);
+	if (NewWarGate) { NewWarGate->ConfigureWarpGate(TEXT("WARP -> SAFE BASE & PVE"), BaseGateLoc + FVector(0.f, -1500.f, 200.f)); OrbitWarpGate = NewWarGate; }
 
 	GS->BCUMothership = BCUShip;
 	GS->ANIMothership = ANIShip;
 	GS->bMothershipWarActive = true;
 	GS->LastWinningFaction = EFactionType::Neutral;
 
-	SpawnAISquadron(SafeCenter, 3);
+	SpawnAISquadron(SafeCenter, 4);
 
-	BroadcastNoticeToAllPlayers(TEXT("MOTHERSHIP WAR LIVE! Destroy Enemy SP Towers [S] to breach Mothership Shields!"), FLinearColor(1.f, 0.8f, 0.2f, 1.f));
+	BroadcastNoticeToAllPlayers(TEXT("PVE GRIND ZONE AHEAD! Fly through [WARP -> NATION WAR FRONT] for Mothership War!"), FLinearColor(1.f, 0.85f, 0.25f, 1.f));
 }
 
 void AAceGameMode::SpawnAISquadron(const FVector& AroundLocation, int32 CountPerFaction)
@@ -247,7 +307,6 @@ void AAceGameMode::NotifyStrategicPointDestroyed(AAceStrategicPoint* DestroyedPo
 		if (WinnerFaction == EFactionType::BCU) GS->BCUScore += 10;
 		else GS->ANIScore += 10;
 
-		// Breach the loser nation's Mothership shield!
 		AAceMothership* TargetShip = (LoserFaction == EFactionType::BCU) ? GS->BCUMothership.Get() : GS->ANIMothership.Get();
 		if (IsValid(TargetShip) && !TargetShip->IsDestroyed())
 		{

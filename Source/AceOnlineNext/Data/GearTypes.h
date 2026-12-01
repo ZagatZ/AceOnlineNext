@@ -41,6 +41,18 @@ enum class EGearSkillType : uint8
 };
 
 /**
+ * Combat hit feedback type for AceOnline floating damage popups.
+ */
+UENUM(BlueprintType)
+enum class EAceHitFlag : uint8
+{
+	ShieldHit = 0,
+	EnergyHit = 1,
+	Critical  = 2,
+	Evaded    = 3
+};
+
+/**
  * Classic AceOnline 6-attribute RPG stat indices.
  */
 UENUM(BlueprintType)

@@ -248,6 +248,7 @@ float AAceMothership::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 	}
 
 	TimeSinceLastHit = 0.f;
+	const bool bHitShield = (CurrentShield > 0.f);
 	float Remaining = DamageAmount;
 
 	if (CurrentShield > 0.f)
@@ -255,6 +256,15 @@ float AAceMothership::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 		const float Absorbed = FMath::Min(CurrentShield, Remaining);
 		CurrentShield -= Absorbed;
 		Remaining -= Absorbed;
+	}
+
+	if (AGearPawn* AttackerGear = Cast<AGearPawn>(DamageCauser))
+	{
+		AttackerGear->ClientSpawnFloatingDamage(
+			GetActorLocation() + FVector(FMath::FRandRange(-450.f, 450.f), FMath::FRandRange(-450.f, 450.f), 550.f),
+			FMath::RoundToInt(DamageAmount),
+			bHitShield ? EAceHitFlag::ShieldHit : EAceHitFlag::EnergyHit
+		);
 	}
 
 	if (Remaining > 0.f)
