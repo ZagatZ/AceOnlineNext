@@ -20,9 +20,9 @@ enum class EAceSfxType : uint8
 };
 
 /**
- * Zero-asset procedural audio synthesizer for AceOnlineNext.
- * Pre-generates crisp sci-fi PCM sound effects in memory at world start
- * and plays them via a small round-robin pool of USoundWaveProcedural instances.
+ * Thread-safe, zero-asset procedural audio synthesizer for AceOnlineNext.
+ * Pre-generates 4096-byte-aligned PCM sound effects in memory at world start
+ * and dispatches them only to idle USoundWaveProcedural pool slots (never resetting active waves).
  */
 UCLASS()
 class ACEONLINENEXT_API UAceAudioSubsystem : public UWorldSubsystem
@@ -38,12 +38,15 @@ public:
 
 private:
 	void SynthesizeAllSounds();
+	void PadPcmBuffer(TArray<uint8>& Bytes);
 	void BuildLaserPcm(TArray<uint8>& OutBytes, float StartFreq, float EndFreq, float DurationSec);
 	void BuildNoiseBurstPcm(TArray<uint8>& OutBytes, float DurationSec, float LowPassAlpha, float PitchDecay);
 	void BuildBeepPcm(TArray<uint8>& OutBytes, float FreqA, float FreqB, float DurationSec);
 	void BuildChimePcm(TArray<uint8>& OutBytes);
 
 	static constexpr int32 SampleRate = 22050;
+	static constexpr int32 MinPcmBytes = 8192;
+	static constexpr int32 PcmAlignBytes = 4096;
 
 	TMap<EAceSfxType, TArray<uint8>> PcmCache;
 	TMap<EAceSfxType, float> LastPlayTime;
@@ -51,5 +54,6 @@ private:
 	UPROPERTY()
 	TArray<TObjectPtr<USoundWaveProcedural>> WavePool;
 
-	int32 PoolCursor = 0;
+	/** World time after which each pool slot is guaranteed finished on the AudioMixer thread. */
+	TArray<float> SlotReadyTime;
 };

@@ -7,7 +7,6 @@ void UAceAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
 	Super::OnWorldBeginPlay(InWorld);
 
-	// Skip audio synthesis on headless dedicated servers
 	if (InWorld.GetNetMode() == NM_DedicatedServer)
 	{
 		return;
@@ -15,14 +14,19 @@ void UAceAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 	SynthesizeAllSounds();
 
-	WavePool.Reserve(16);
-	for (int32 i = 0; i < 16; ++i)
+	constexpr int32 PoolSize = 24;
+	WavePool.Reserve(PoolSize);
+	SlotReadyTime.Init(0.f, PoolSize);
+
+	for (int32 i = 0; i < PoolSize; ++i)
 	{
 		USoundWaveProcedural* Wave = NewObject<USoundWaveProcedural>(this);
 		Wave->SetSampleRate(SampleRate);
 		Wave->NumChannels = 1;
 		Wave->SoundGroup = SOUNDGROUP_Effects;
 		Wave->bLooping = false;
+		Wave->bProcedural = true;
+		Wave->VirtualizationMode = EVirtualizationMode::Disabled;
 		Wave->Duration = 1.0f;
 		WavePool.Add(Wave);
 	}
@@ -31,21 +35,44 @@ void UAceAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 void UAceAudioSubsystem::Deinitialize()
 {
 	WavePool.Empty();
+	SlotReadyTime.Empty();
 	PcmCache.Empty();
 	LastPlayTime.Empty();
 	Super::Deinitialize();
 }
 
+void UAceAudioSubsystem::PadPcmBuffer(TArray<uint8>& Bytes)
+{
+	// Ensure buffer is at least MinPcmBytes (8192) and aligned to PcmAlignBytes (4096)
+	// so UE 5.8 AudioMixer's 2048-byte chunk reads never go out of bounds!
+	int32 TargetSize = FMath::Max(Bytes.Num(), MinPcmBytes);
+	const int32 Remainder = TargetSize % PcmAlignBytes;
+	if (Remainder != 0)
+	{
+		TargetSize += (PcmAlignBytes - Remainder);
+	}
+
+	if (TargetSize > Bytes.Num())
+	{
+		Bytes.AddZeroed(TargetSize - Bytes.Num());
+	}
+}
+
 void UAceAudioSubsystem::SynthesizeAllSounds()
 {
-	BuildLaserPcm(PcmCache.Add(EAceSfxType::StandardLaser), 1150.f, 340.f, 0.075f);
+	BuildLaserPcm(PcmCache.Add(EAceSfxType::StandardLaser), 1150.f, 340.f, 0.08f);
 	BuildLaserPcm(PcmCache.Add(EAceSfxType::HeavyCannon),   420.f,  95.f,  0.14f);
 	BuildNoiseBurstPcm(PcmCache.Add(EAceSfxType::MissileLaunch), 0.22f, 0.28f, 680.f);
 	BuildBeepPcm(PcmCache.Add(EAceSfxType::LockOnBeep),     1480.f, 1980.f, 0.08f);
 	BuildNoiseBurstPcm(PcmCache.Add(EAceSfxType::Explosion),     0.38f, 0.12f, 120.f);
 	BuildChimePcm(PcmCache.Add(EAceSfxType::LevelUp));
 	BuildBeepPcm(PcmCache.Add(EAceSfxType::MissileAlarm),   960.f,  720.f, 0.18f);
-	BuildBeepPcm(PcmCache.Add(EAceSfxType::HitConfirm),     1900.f, 2200.f, 0.04f);
+	BuildBeepPcm(PcmCache.Add(EAceSfxType::HitConfirm),     1900.f, 2200.f, 0.045f);
+
+	for (TPair<EAceSfxType, TArray<uint8>>& Pair : PcmCache)
+	{
+		PadPcmBuffer(Pair.Value);
+	}
 }
 
 void UAceAudioSubsystem::BuildLaserPcm(TArray<uint8>& OutBytes, float StartFreq, float EndFreq, float DurationSec)
@@ -109,7 +136,7 @@ void UAceAudioSubsystem::BuildBeepPcm(TArray<uint8>& OutBytes, float FreqA, floa
 
 void UAceAudioSubsystem::BuildChimePcm(TArray<uint8>& OutBytes)
 {
-	const float Notes[4] = { 523.25f, 659.25f, 783.99f, 1046.50f }; // C5-E5-G5-C6
+	const float Notes[4] = { 523.25f, 659.25f, 783.99f, 1046.50f };
 	const float DurationSec = 0.42f;
 	const int32 NumSamples = FMath::RoundToInt(SampleRate * DurationSec);
 	OutBytes.SetNumUninitialized(NumSamples * sizeof(int16));
@@ -135,14 +162,13 @@ void UAceAudioSubsystem::PlaySfx(EAceSfxType Type, float Volume, float Pitch)
 	}
 
 	const TArray<uint8>* PcmData = PcmCache.Find(Type);
-	if (!PcmData || PcmData->Num() == 0)
+	if (!PcmData || PcmData->Num() < MinPcmBytes)
 	{
 		return;
 	}
 
-	// Throttle rapid duplicate sounds to keep massive 100+ battles clean
 	const float Now = World->GetTimeSeconds();
-	const float MinInterval = (Type == EAceSfxType::StandardLaser || Type == EAceSfxType::HitConfirm) ? 0.055f : 0.09f;
+	const float MinInterval = (Type == EAceSfxType::StandardLaser || Type == EAceSfxType::HitConfirm) ? 0.065f : 0.11f;
 	if (const float* Prev = LastPlayTime.Find(Type))
 	{
 		if (Now - *Prev < MinInterval)
@@ -150,18 +176,35 @@ void UAceAudioSubsystem::PlaySfx(EAceSfxType Type, float Volume, float Pitch)
 			return;
 		}
 	}
-	LastPlayTime.Add(Type, Now);
 
-	USoundWaveProcedural* Wave = WavePool[PoolCursor % WavePool.Num()];
-	PoolCursor = (PoolCursor + 1) % WavePool.Num();
-	if (!IsValid(Wave))
+	// Find a pool slot that is guaranteed idle on the AudioMixer thread (never reset an active wave!)
+	int32 ChosenIdx = INDEX_NONE;
+	for (int32 i = 0; i < WavePool.Num(); ++i)
+	{
+		if (Now >= SlotReadyTime[i] && IsValid(WavePool[i]) && WavePool[i]->GetAvailableAudioByteCount() == 0)
+		{
+			ChosenIdx = i;
+			break;
+		}
+	}
+
+	if (ChosenIdx == INDEX_NONE)
 	{
 		return;
 	}
 
+	LastPlayTime.Add(Type, Now);
+
+	USoundWaveProcedural* Wave = WavePool[ChosenIdx];
+	const float SafePitch = FMath::Clamp(Pitch, 0.5f, 2.0f);
+	const float DurationSec = static_cast<float>(PcmData->Num() / sizeof(int16)) / SampleRate;
+
 	Wave->ResetAudio();
-	Wave->Duration = static_cast<float>(PcmData->Num() / sizeof(int16)) / SampleRate;
+	Wave->Duration = DurationSec;
 	Wave->QueueAudio(PcmData->GetData(), PcmData->Num());
 
-	UGameplayStatics::PlaySound2D(World, Wave, Volume, Pitch);
+	// Lock this slot until AudioMixer has completely finished draining it (+0.35s safety margin)
+	SlotReadyTime[ChosenIdx] = Now + (DurationSec / SafePitch) + 0.35f;
+
+	UGameplayStatics::PlaySound2D(World, Wave, Volume, SafePitch);
 }
